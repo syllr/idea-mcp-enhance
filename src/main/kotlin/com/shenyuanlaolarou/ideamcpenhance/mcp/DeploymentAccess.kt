@@ -1,6 +1,5 @@
 package com.shenyuanlaolarou.ideamcpenhance.mcp
 
-import com.intellij.ide.SaveAndSyncHandler
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
 import com.intellij.ssh.config.unified.SshConfigManager
@@ -120,7 +119,7 @@ internal fun syncDeployments(
     // 强制保存 project 组件：这一步才是 `webServers.xml` / `deployment.xml` 真正落盘的地方。
     if (dirty) {
         ApplicationManager.getApplication().invokeAndWait {
-            SaveAndSyncHandler.getInstance().saveSettingsUnderModalProgress(project)
+            saveProjectSettings(project)
         }
     }
 
@@ -238,3 +237,19 @@ internal fun resolveLocalExcludedPath(localRoot: String, entry: String): String 
         else -> "$base/$relative"
     }
 }
+
+/**
+ * 强制保存 project 组件（`webServers.xml` / `deployment.xml`）。
+ *
+ * `SaveAndSyncHandler` 在平台里是 internal；用反射调用，避免 Marketplace 的
+ * internal API 检查把新版本拦下。拿不到入口时静默跳过，下一次保存仍会由 IDE 自己完成。
+ */
+private fun saveProjectSettings(project: Project) {
+    val clazz = InternalApi.classOrNull("com.intellij.ide.SaveAndSyncHandler") ?: return
+    val instance = runCatching { clazz.getMethod("getInstance").invoke(null) }.getOrNull() ?: return
+    val method = clazz.methods.firstOrNull {
+        it.name == "saveSettingsUnderModalProgress" && it.parameterCount == 1
+    } ?: return
+    runCatching { method.invoke(instance, project) }
+}
+

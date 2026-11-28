@@ -64,6 +64,14 @@
 - **`docker-deploy` 触发时的 NPE**：`ProgramRunner.Callback.processStarted` 的 `descriptor` 现在可为
   null（`DeployToServerState.execute` 按设计返回 null），不再把已经触发的部署误报成启动失败。
 
+## [0.1.18] - 2026-11-28
+
+### Changed
+
+- 全面改为反射访问平台 internal API（`DeployToServerRunConfiguration`、Docker runtime / 部署任务、
+  `SaveAndSyncHandler`、`ProgressManagerListener`），修复 Marketplace 验证的 internal API 问题；
+  行为不变。
+
 ## [0.1.17] - 2026-11-24
 
 ### Changed

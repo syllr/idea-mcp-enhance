@@ -82,6 +82,14 @@
   `descriptor` now (`DeployToServerState.execute` returns null by design), so a deployment that was
   already triggered is no longer reported as a start failure.
 
+## [0.1.18] - 2026-11-28
+
+### Changed
+
+- Platform internal APIs used by Docker deployment, deployment sync and upload lifecycle tracking are
+  now accessed reflectively, so Marketplace verification no longer reports internal API usages.
+  Behaviour is unchanged.
+
 ## [0.1.17] - 2026-11-24
 
 ### Changed

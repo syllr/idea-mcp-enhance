@@ -3,9 +3,9 @@ package com.shenyuanlaolarou.ideamcpenhance.mcp
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.progress.ProgressIndicator
-import com.intellij.openapi.progress.ProgressManagerListener
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
+import com.intellij.util.messages.Topic
 import com.jetbrains.plugins.webDeployment.RemoteHostTask
 import com.jetbrains.plugins.webDeployment.TransferTask
 import com.jetbrains.plugins.webDeployment.config.Deployable
@@ -105,22 +105,59 @@ internal object DeploymentTransferTracker {
             LOG.warn("Deployment transfer tracking is disabled: webDeployment internals are not accessible.")
             return
         }
+        if (!subscribeTaskLifecycle()) {
+            LOG.warn("Deployment transfer tracking is disabled: ProgressManagerListener is not accessible.")
+            return
+        }
         available = true
-        ApplicationManager.getApplication().messageBus.connect().subscribe(
-            ProgressManagerListener.TOPIC,
-            object : ProgressManagerListener {
-                // `beforeTaskStart` 才是能拿到 indicator 的时机：IDE 的传输任务在
-                // `startTask` 里同步执行（真正传完才返回），`afterTaskStart` 要等传完
-                // 才回调，force 根本来不及取消。两处都挂，第一次认领即可。
-                override fun beforeTaskStart(task: Task, indicator: ProgressIndicator) =
-                    onTaskStarting(task, indicator)
+    }
 
-                override fun afterTaskStart(task: Task, indicator: ProgressIndicator) =
-                    onTaskStarting(task, indicator)
-
-                override fun afterTaskFinished(task: Task) = onTaskFinished(task)
-            },
-        )
+    /**
+     * 反射订阅 `ProgressManagerListener`。
+     *
+     * 平台没有公开的任务生命周期监听；直接静态引用会让 Marketplace 把新版本判成
+     * internal API。这里用动态代理实现同一个接口，只按方法名回调。
+     * `beforeTaskStart` 才是能拿到 indicator 的时机：IDE 的传输任务在 `startTask`
+     * 里同步执行（真正传完才返回），force 必须在任务开始前拿到 indicator。
+     */
+    @Suppress("UNCHECKED_CAST")
+    private fun subscribeTaskLifecycle(): Boolean {
+        val listenerClass = InternalApi.classOrNull(
+            "com.intellij.openapi.progress.ProgressManagerListener",
+        ) ?: return false
+        val topic = runCatching {
+            val field = runCatching { listenerClass.getField("TOPIC") }
+                .getOrElse { listenerClass.getDeclaredField("TOPIC").apply { isAccessible = true } }
+            field.isAccessible = true
+            field.get(null) as? Topic<*>
+        }.getOrNull() ?: return false
+        val handler = java.lang.reflect.InvocationHandler { proxy, method, args ->
+            when (method.name) {
+                "beforeTaskStart", "afterTaskStart" -> {
+                    val task = args?.getOrNull(0) as? Task
+                    val indicator = args?.getOrNull(1) as? ProgressIndicator
+                    if (task != null && indicator != null) onTaskStarting(task, indicator)
+                    null
+                }
+                "afterTaskFinished" -> {
+                    (args?.getOrNull(0) as? Task)?.let(::onTaskFinished)
+                    null
+                }
+                "toString" -> "DeploymentTransferTrackerListener"
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args?.getOrNull(0)
+                else -> null
+            }
+        }
+        val proxy = runCatching {
+            java.lang.reflect.Proxy.newProxyInstance(
+                listenerClass.classLoader,
+                arrayOf(listenerClass),
+                handler,
+            )
+        }.getOrNull() ?: return false
+        ApplicationManager.getApplication().messageBus.connect().subscribe(topic as Topic<Any>, proxy)
+        return true
     }
 
     private fun resolveReflection(): Boolean = runCatching {

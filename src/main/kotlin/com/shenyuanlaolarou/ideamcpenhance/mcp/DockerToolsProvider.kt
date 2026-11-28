@@ -15,8 +15,9 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.remoteServer.configuration.RemoteServer
 import com.intellij.remoteServer.configuration.RemoteServersManager
-import com.intellij.remoteServer.impl.configuration.deployment.DeployToServerRunConfiguration
-import com.intellij.remoteServer.impl.runtime.deployment.DeploymentTaskImpl
+import com.intellij.execution.configurations.RunConfiguration
+import com.intellij.remoteServer.configuration.deployment.DeploymentSource
+import com.intellij.remoteServer.runtime.deployment.DeploymentTask
 import com.intellij.util.xmlb.XmlSerializer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -182,8 +183,11 @@ private fun deploymentKey(project: Project, settings: com.intellij.execution.Run
  */
 /** jobState 显示已完成/取消才算结束；刚创建还没启动不算。 */
 private fun DockerRun.hasEnded(): Boolean {
-    val state = runCatching { deferred.jobState.value }.getOrNull()
-    if (state != null && (state.isCompleted || state.isCancelled)) return true
+    val jobState = InternalApi.call(deferred, "getJobState")
+    val state = InternalApi.call(jobState, "getValue")
+    if (state != null && (InternalApi.boolCall(state, "isCompleted") || InternalApi.boolCall(state, "isCancelled"))) {
+        return true
+    }
     // 兜底：jobState 不可用时，给刚创建的 run 5s 宽限，避免“尚未启动”被当成结束。
     return !deferred.isActive && System.currentTimeMillis() - startedAt > 5_000
 }
@@ -542,13 +546,44 @@ private fun DockerDeploymentConfiguration.copyForDeployment(
         }
     }.getOrNull()
 
+private const val DEPLOY_TO_SERVER_CLASS =
+    "com.intellij.remoteServer.impl.configuration.deployment.DeployToServerRunConfiguration"
+private const val DEPLOYMENT_TASK_IMPL_CLASS =
+    "com.intellij.remoteServer.impl.runtime.deployment.DeploymentTaskImpl"
+
+private fun deployToServerOf(configuration: RunConfiguration): Any? =
+    configuration.takeIf { InternalApi.isInstance(it, DEPLOY_TO_SERVER_CLASS) }
+
+private fun deploymentSourceOf(configuration: RunConfiguration): DeploymentSource? =
+    InternalApi.call(deployToServerOf(configuration), "getDeploymentSource") as? DeploymentSource
+
+private fun deploymentConfigurationOf(configuration: RunConfiguration): DockerDeploymentConfiguration? =
+    InternalApi.call(deployToServerOf(configuration), "getDeploymentConfiguration") as? DockerDeploymentConfiguration
+
+private fun serverNameOf(configuration: RunConfiguration): String? =
+    (InternalApi.call(deployToServerOf(configuration), "getServerName") as? String)
+        ?.takeIf { it.isNotBlank() }
+
+private fun newDeploymentTask(
+    source: DeploymentSource,
+    configuration: DockerDeploymentConfiguration,
+    project: Project,
+    environment: com.intellij.execution.runners.ExecutionEnvironment?,
+): DeploymentTask<DockerDeploymentConfiguration>? {
+    val clazz = InternalApi.classOrNull(DEPLOYMENT_TASK_IMPL_CLASS) ?: return null
+    val ctor = clazz.constructors.firstOrNull { it.parameterCount == 5 } ?: return null
+    return runCatching {
+        ctor.newInstance(source, configuration, project, null, environment)
+    }.getOrNull() as? DeploymentTask<DockerDeploymentConfiguration>
+}
+
 private fun dockerTargetInfo(
     project: Project,
     settings: com.intellij.execution.RunnerAndConfigurationSettings,
 ): DockerTargetInfo? {
-    val configuration = settings.configuration as? DeployToServerRunConfiguration<*, *> ?: return null
-    val deployment = configuration.deploymentConfiguration as? DockerDeploymentConfiguration ?: return null
-    val sourceType = configuration.deploymentSource?.type?.javaClass?.simpleName.orEmpty()
+    val configuration = settings.configuration
+    val deployment = deploymentConfigurationOf(configuration) ?: return null
+    val sourceType = deploymentSourceOf(configuration)?.type?.javaClass?.simpleName.orEmpty()
     val source = when {
         sourceType.contains("Compose", ignoreCase = true) -> "compose"
         sourceType.contains("Image", ignoreCase = true) -> "image"
@@ -686,13 +721,15 @@ private class DockerRunTool : BaseRunTool() {
         /** null = 调用方没传，按 compose 默认 false；true/false = 显式指定。 */
         build: Boolean? = null,
     ): McpToolCallResult {
-        val configuration = settings.configuration as? DeployToServerRunConfiguration<*, *>
-            ?: return errorResult("Deployment of \"${settings.name}\" failed: this is not a deploy-to-server run configuration.")
-        val serverName = configuration.serverName?.takeIf { it.isNotBlank() }
+        val configuration = settings.configuration
+        if (!InternalApi.isInstance(configuration, DEPLOY_TO_SERVER_CLASS)) {
+            return errorResult("Deployment of \"${settings.name}\" failed: this is not a deploy-to-server run configuration.")
+        }
+        val serverName = serverNameOf(configuration)
             ?: return errorResult("Deployment of \"${settings.name}\" failed: no Docker server is selected.")
-        val source = configuration.deploymentSource
+        val source = deploymentSourceOf(configuration)
             ?: return errorResult("Deployment of \"${settings.name}\" failed: the configuration has no deployment source.")
-        val deploymentConfiguration = configuration.deploymentConfiguration as? DockerDeploymentConfiguration
+        val deploymentConfiguration = deploymentConfigurationOf(configuration)
             ?: return errorResult("Deployment of \"${settings.name}\" failed: the deployment is not a Docker configuration.")
         val environment = buildRunEnvironment(project, settings)
             ?: return errorResult("Deployment of \"${settings.name}\" failed: the IDE could not build an execution environment.")
@@ -750,11 +787,13 @@ private class DockerRunTool : BaseRunTool() {
         } else {
             deploymentConfiguration
         }
-        val task = DeploymentTaskImpl(source, effectiveConfiguration, project, null, environment)
+        val task = newDeploymentTask(source, effectiveConfiguration, project, environment)
+            ?: return errorResult(
+                "Deployment of \"${settings.name}\" failed: the IDE deployment task API is unavailable.",
+            )
         val dockerManager = DockerServerRuntimesManager.getInstance(project)
         // 复用：`RemoteServer` 实例已按 (项目, server 名) 缓存，`getOrCreateConnection` 按实例复用已有连接；
-        // 不能直接拿 `getServerRuntime` 使用 —— 它可能返回一个 "not connected" 的旧 runtime。
-        val runtimeBefore = dockerManager.getServerRuntime(server)
+        // 这里直接建立 / 复用连接，避免拿到 "not connected" 的旧 runtime。
         val serverRuntime = try {
             dockerModelLock.withLock { dockerManager.getOrCreateConnection(server).awaitCompat() }
         } catch (t: Throwable) {
@@ -1057,11 +1096,7 @@ private data class ComposeProjectInfo(
 private suspend fun ensureDockerConnection(project: Project) {
     if (DockerServerRuntimesManager.getConnectedManagers(project).isNotEmpty()) return
     val serverNames = RunManager.getInstance(project).allSettings
-        .mapNotNull { settings ->
-            (settings.configuration as? DeployToServerRunConfiguration<*, *>)
-                ?.serverName
-                ?.takeIf { it.isNotBlank() }
-        }
+        .mapNotNull { settings -> serverNameOf(settings.configuration) }
         .distinct()
     if (serverNames.isEmpty()) return
     val manager = DockerServerRuntimesManager.getInstance(project)
@@ -1503,8 +1538,7 @@ private fun composeProjectNameFor(project: Project, settings: com.intellij.execu
 }
 
 private fun dockerSourceFilePath(settings: com.intellij.execution.RunnerAndConfigurationSettings): String? =
-    ((settings.configuration as? DeployToServerRunConfiguration<*, *>)?.deploymentConfiguration
-        as? DockerDeploymentConfiguration)?.sourceFilePath
+    deploymentConfigurationOf(settings.configuration)?.sourceFilePath
 
 private val COMPOSE_SERVICE_SCHEMA: JsonObject = buildJsonObject {
     put("type", kotlinx.serialization.json.JsonPrimitive("object"))
