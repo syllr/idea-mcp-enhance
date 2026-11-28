@@ -5,7 +5,7 @@ package com.shenyuanlaolarou.ideamcpenhance.mcp
  *
  * ## 为什么需要这个区分
  *
- * `rerun_run_configuration` 对两者的正确行为相反：
+ * `run_service` / `run_job` 对两者的正确行为相反：
  *
  * - **job**（构建脚本、测试、迁移）：要等到进程退出，把 `exitCode` 与完整输出带回去；
  * - **server**（dev server、远端进程）：一启动就得返回，否则调用方会一直挂着。

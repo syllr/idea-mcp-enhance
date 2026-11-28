@@ -66,11 +66,11 @@ internal fun ProcessHandler.runLogStamp(): RunLogStamp? = getUserData(RUN_LOG_ST
  */
 internal fun startRunLogCapture(
     project: Project,
-    configurationName: String,
+    runConfig: String,
     typeId: String?,
     handler: ProcessHandler,
 ): RunLogStamp? {
-    val key = runLogKey(projectLogScope(project), configurationName)
+    val key = runLogKey(projectLogScope(project), runConfig)
     val startedAt = System.currentTimeMillis()
     val fileName = runLogFileName(key, startedAt, UUID.randomUUID().toString().take(4))
     val directory = PathManager.getTempDir()
@@ -91,7 +91,7 @@ internal fun startRunLogCapture(
         RunLogWriter(
             logFile = logFile,
             sidecarFile = sidecar,
-            configurationName = configurationName,
+            runConfig = runConfig,
             typeId = typeId,
             startedAtMillis = startedAt,
         ),
@@ -104,8 +104,8 @@ internal fun startRunLogCapture(
  *
  * 只认"日志文件还在"的：文件被清掉了就不算一条历史（它连日志都没有了）。
  */
-internal fun listRunLogs(project: Project, configurationName: String): List<RunLogEntry> {
-    val key = runLogKey(projectLogScope(project), configurationName)
+internal fun listRunLogs(project: Project, runConfig: String): List<RunLogEntry> {
+    val key = runLogKey(projectLogScope(project), runConfig)
     val directory = PathManager.getTempDir()
     val names = runCatching {
         Files.list(directory).use { stream ->
@@ -214,7 +214,7 @@ private fun JsonObject.intOrNull(key: String): Int? =
 private class RunLogWriter(
     private val logFile: Path,
     private val sidecarFile: Path,
-    private val configurationName: String,
+    private val runConfig: String,
     private val typeId: String?,
     private val startedAtMillis: Long,
 ) : ProcessListener {
@@ -235,7 +235,7 @@ private class RunLogWriter(
         val exitCode = event.exitCode
         val pid = processPidOrNull(event.processHandler)
         val payload = buildJsonObject {
-            put("configurationName", configurationName)
+            put("runConfig", runConfig)
             put("type", typeId)
             put("startedAt", startedAtMillis)
             put("endedAt", endedAt)

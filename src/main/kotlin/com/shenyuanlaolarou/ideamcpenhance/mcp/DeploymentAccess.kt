@@ -1,9 +1,8 @@
 package com.shenyuanlaolarou.ideamcpenhance.mcp
 
+import com.intellij.ide.SaveAndSyncHandler
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
-import com.intellij.remote.RemoteCredentials
-import com.intellij.ssh.config.unified.SshConfig
 import com.intellij.ssh.config.unified.SshConfigManager
 import com.jetbrains.plugins.webDeployment.config.AccessType
 import com.jetbrains.plugins.webDeployment.config.DeploymentPathMapping
@@ -13,94 +12,29 @@ import com.jetbrains.plugins.webDeployment.config.PublishConfig
 import com.jetbrains.plugins.webDeployment.config.WebServerConfig
 
 /**
- * IDE 侧的两条平台接线：**读 SSH 配置**、**写 Deployment**。
- *
- * 这是整个插件里唯一 import `com.jetbrains.plugins.webDeployment.*` 的文件。
- *
- * ## 为什么要隔离
+ * IDE 侧 Deployment 的**写**接线（`get_project_context` 的读半边在
+ * `DeploymentContextLoader`）。
  *
  * 这个包（`com.jetbrains.*` 而不是 `com.intellij.*`）是**产品内部实现**，不是平台 API：
  * 它没有文档、没有稳定性承诺，而且**只在 Ultimate 里存在**。调用方必须先确认插件在，
  * 再走到这里（见 `deployment.xml` 的链式 optional 依赖）。
  *
- * ## 两条工具各自的边界
- *
- * - `get_ssh_servers`：只读 `SshConfigManager`。deployment / mapping / 排除项全部由
- *   `hosts.json` 维护，这里不返回。
- * - `sync_deployments`：把 `hosts.json` 的 deployment 推到 IDE 的 Deployment 面板
- *   （WebServer + path mapping + excluded paths）。**只增/改，不删。**
+ * `sync_deployments` 的语义：**hosts.json 是作者来源，IDE 是执行者**。
+ * 同名 deployment 挂在另一台 server 上时按 hosts.json 迁移，不拒绝。
  */
 
 internal fun publishConfigOf(project: Project): PublishConfig = PublishConfig.getInstance(project)
 
 /**
- * 本项目视角下的全部 SSH 配置 + 连接凭据，给 `get_ssh_servers` 用。
- *
- * 凭据来自平台，不碰 PasswordSafe 的具体实现：`SshConfig.copyToCredentials(AuthData)`
- * 会把 PasswordSafe 里的密码 / 私钥口令填进 [RemoteCredentials]。
- *
- * 与旧版（遍历 Deployment 面板的 WebServer）的区别：**SSH 配置本身就是服务器**，
- * 没被任何 deployment 引用也照样返回。
- */
-internal fun sshServersWithCredentials(project: Project): List<DeploymentServerCredentials> {
-    val configs = runCatching { SshConfigManager.getInstance(project).configs }.getOrNull().orEmpty()
-
-    val problems = mutableListOf<String>()
-    val result = configs.mapNotNull { config ->
-        val name = config.name.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-        val credentials = runCatching {
-            config.copyToCredentials(config.authDataFromForPasswordSafe)
-        }.getOrNull()
-        if (credentials == null) {
-            problems += "$name: 无法读取凭据"
-            return@mapNotNull null
-        }
-
-        val host = credentials.host.takeIf { it.isNotBlank() }
-        if (host == null) {
-            problems += "$name: 没有配置 host"
-            return@mapNotNull null
-        }
-
-        val authType = runCatching { config.authType.name }.getOrNull() ?: "UNKNOWN"
-        val password = credentials.password?.takeIf { it.isNotBlank() }
-        val privateKeyPath = credentials.privateKeyFile
-            .takeIf { it.isNotBlank() }
-            ?.let(::expandUserHomeMacro)
-        val credentialIssue = credentialIssueOf(authType, password, privateKeyPath)
-        if (credentialIssue != null) problems += "$name: $credentialIssue"
-
-        DeploymentServerCredentials(
-            name = name,
-            host = host,
-            port = credentials.port,
-            username = credentials.userName.orEmpty(),
-            authType = authType,
-            password = password,
-            passphrase = credentials.passphrase?.takeIf { it.isNotBlank() },
-            privateKeyPath = privateKeyPath,
-        )
-    }
-
-    // Fast fail：带着"有台连不上"的数据继续跑，只会在 remote_exec 时暴露，而且报的是
-    // "没有凭据"这种看不出根因的话。配置错误一律在这里挡住，并点名每一台。
-    if (problems.isNotEmpty()) {
-        throw DeploymentConfigException(
-            buildString {
-                append("有 ").append(problems.size).append(" 条 SSH 配置不完整，无法连接：\n")
-                problems.forEach { append("- ").append(it).append('\n') }
-                append("请在 IDE 的 Settings | Settings | Tools | SSH Configurations 里修正后重试。")
-            },
-        )
-    }
-    return result
-}
-
-/**
  * 把 `hosts.json` 里的 deployment 推到 IDE。
  *
- * `serverName` 是 SSH 配置名，用来确认目标 WebServer 引用的是同一台机器。
- * 已存在的 WebServer 按名字复用；不存在则新建。
+ * 已存在的 WebServer 按名字复用；不存在则新建。同名但挂在另一台 SSH 配置上时，
+ * 按 hosts.json 迁移过去 —— 「都有以 hosts.json 为准」。
+ *
+ * **写盘策略**：平台的 `setRootFolder` / `setPathMappings` 只改内存、不标脏，
+ * `ApplicationManager.saveSettings()` 也不会保存 project 组件。这里改完后显式调用
+ * `SaveAndSyncHandler.saveSettingsUnderModalProgress(project)`，它会强制保存这个
+ * project 的全部组件（`webServers.xml` 与 `deployment.xml` 都走它）。
  *
  * 只增/改：IDE 里有、`hosts.json` 没给的 deployment 只会出现在 `orphaned` 里，
  * **不会删除** —— 自动删 IDE 配置风险太大。
@@ -116,49 +50,78 @@ internal fun syncDeployments(
     val manager = GroupedServersConfigManager.getInstance(project)
     val publish = publishConfigOf(project)
 
+    // 同一次请求里重名会让「后一条覆盖前一条」，报告里还会出现两次；直接拒绝。
+    val seen = mutableSetOf<String>()
+    for (request in requests) {
+        if (!seen.add(request.name)) {
+            throw DeploymentConfigException(
+                "同一次请求里 deployment \"${request.name}\" 出现了多次；每个名字只能给一条。",
+            )
+        }
+    }
+
     val created = mutableListOf<String>()
     val updated = mutableListOf<String>()
     val unchanged = mutableListOf<String>()
     val handled = mutableSetOf<String>()
+    var dirty = false
 
     for (request in requests) {
         requireRelativeLocalPath(request.name, request.localPath)
-        requireAbsoluteDeployPath(request.name, request.deployPath)
-        val sameName = manager.flattenedServers.firstOrNull { it.getName() == request.name }
-        if (sameName != null && sameName.findSshConfig(project)?.name != serverName) {
+        // 先归一（去 `.` 段、重复斜杠、尾斜杠）再校验，否则 `/C:/./` 会绕过根目录检查。
+        val deployPath = normalizeRemotePath(request.deployPath)
+        requireAbsoluteDeployPath(request.name, deployPath)
+        requireValidExcludes(request.name, request.exclude)
+
+        // 历史迁移可能留下多条同名条目：先尽力清到只剩一条（平台没有按 id 删除的入口）。
+        dedupeByName(manager, request.name)
+        var found = manager.flattenedServers.firstOrNull { it.getName() == request.name }
+        if (found != null && found.accessType != AccessType.SFTP) {
             throw DeploymentConfigException(
-                "deployment \"${request.name}\" 已存在于另一台 server，名字必须全局唯一。",
+                "deployment \"${request.name}\" 在 IDE 里不是 SFTP 类型，拒绝覆盖。",
             )
         }
-        val existing = sameName
-        if (existing == null) {
+
+        if (found == null) {
             val webServer = WebServerConfig().apply {
-                // `addServer` 会 clone 之后再加入；id 必须在这里生成，否则写 mapping 时
-                // 还没法按名字回查到刚加入的那一条（实测：立刻查 flattenedServers 可能还拿不到）。
                 id = java.util.UUID.randomUUID().toString()
                 setIsProjectLevel(true)
                 fileTransferConfig.apply {
                     accessType = AccessType.SFTP
                     setSshConfig(sshConfig)
-                    // 与 resolveMapping 一样按 trim 后的值写：校验放过的就是 trim 后的路径。
-                    setRootFolder(request.deployPath.trim())
+                    // addServer 会 clone 再入库，rootFolder 必须在 add 之前写好，否则 clone 里没有它。
+                    setRootFolder(deployPath)
                 }
-                // `setSshConfig` 会把 name 重算成 `sftp://host:port`，必须在它之后写回用户给的名字。
                 setName(request.name)
             }
             manager.addServer(webServer)
-            applyDeployment(project, publish, webServer, request)
+            applyDeployment(project, publish, webServer, request, deployPath)
             created += request.name
+            dirty = true
         } else {
-            if (existing.accessType != AccessType.SFTP) {
-                throw DeploymentConfigException(
-                    "deployment \"${request.name}\" 在 IDE 里不是 SFTP 类型，拒绝覆盖。",
-                )
+            // 同名但挂在另一台 server 上：hosts.json 为准，原地迁移。
+            if (found.findSshConfig(project)?.name != serverName) {
+                found.fileTransferConfig.setSshConfig(sshConfig)
+                // setSshConfig 会把 name 重算成 `sftp://host:port`，必须在它之后写回用户给的名字。
+                found.setName(request.name)
+                dirty = true
             }
-            val changed = applyDeployment(project, publish, existing, request)
-            if (changed) updated += request.name else unchanged += request.name
+            val changed = applyDeployment(project, publish, found, request, deployPath)
+            if (changed) {
+                updated += request.name
+                dirty = true
+            } else {
+                unchanged += request.name
+            }
         }
         handled += request.name
+    }
+
+    // 强制保存 project 组件：这一步才是 `webServers.xml` / `deployment.xml` 真正落盘的地方。
+    if (dirty) {
+        ApplicationManager.getApplication().invokeAndWait {
+            SaveAndSyncHandler.getInstance().saveSettingsUnderModalProgress(project)
+        }
     }
 
     val orphaned = manager.flattenedServers
@@ -176,6 +139,20 @@ internal fun syncDeployments(
 }
 
 /**
+ * 同名条目去重（尽力而为）。
+ *
+ * `removeServer(name)` 走的是 `List.remove(Object)`（equals 匹配），在历史重复条目上不保证
+ * 一次清干净；循环到只剩一条或平台拒绝为止。去重失败不影响本次同步，下一次再试。
+ */
+private fun dedupeByName(manager: GroupedServersConfigManager, name: String) {
+    var guard = 0
+    while (guard < 8 && manager.flattenedServers.count { it.getName() == name } > 1) {
+        if (!manager.removeServer(name)) return
+        guard += 1
+    }
+}
+
+/**
  * 写入一条 deployment 的 mapping 与 excluded paths。
  *
  * @return 是否真的改动了内容（用于区分 `updated` / `unchanged`）。
@@ -185,30 +162,39 @@ private fun applyDeployment(
     publish: PublishConfig,
     server: WebServerConfig,
     request: DeploymentSyncRequest,
+    deployPath: String,
 ): Boolean {
+    // application-level 配置不归本项目文件管；只做内存更新，避免影响其它项目。
+    if (!server.isProjectLevel) return false
+
     val currentRoot = server.fileTransferConfig.rootFolder?.trim().orEmpty()
-    val (nextRoot, relative) = resolveMapping(currentRoot, request.deployPath)
+    val (nextRoot, relative) = resolveMapping(currentRoot, deployPath)
+    val localRoot = resolveLocalPath(project.basePath, request.localPath)
     val mapping = DeploymentPathMapping().apply {
-        localPath = resolveLocalPath(project.basePath, request.localPath)
-        deployPath = relative
+        localPath = localRoot
+        this.deployPath = relative
         webPath = "/"
     }
-    val excludes = request.exclude.map { ExcludedPath(it, true) }
+    // IDE 的 Excluded Paths 是**本地**路径（isLocal = true），并且按绝对路径匹配；
+    // hosts.json 里的 exclude 是相对 localPath 的，所以这里展开成绝对本地路径。
+    val excludes = request.exclude.map {
+        ExcludedPath(resolveLocalExcludedPath(localRoot, it), true)
+    }
 
     val currentMappings = publish.getPathMappings(server.id).orEmpty()
     val currentExcludes = publish.getExcludedPaths(server.id).orEmpty()
-    // `rootFolder` 也要比：deployPath 改成不相关目录时相对路径同样是 `/`，
-    // 只比 mapping 会得出 `unchanged`，而部署目标其实已经变了。
-    val sameMapping = currentRoot == nextRoot &&
+    val sameMapping = normalizeRemotePath(currentRoot) == normalizeRemotePath(nextRoot) &&
         currentMappings.size == 1 &&
-        currentMappings.first().localPath == mapping.localPath &&
-        currentMappings.first().deployPath == mapping.deployPath
-    val sameExcludes = currentExcludes.map { it.path.orEmpty() } == excludes.map { it.path.orEmpty() }
+        normalizeRemotePath(currentMappings.first().localPath.orEmpty()) == normalizeRemotePath(mapping.localPath.orEmpty()) &&
+        normalizeRemotePath(currentMappings.first().deployPath.orEmpty()) == normalizeRemotePath(mapping.deployPath.orEmpty())
+    // exclude 语义是集合：顺序不同不算变更。
+    val sameExcludes = currentExcludes.map { it.path.orEmpty() }.sorted() == excludes.map { it.path.orEmpty() }.sorted()
     if (sameMapping && sameExcludes) return false
 
-    // 平台的配置写入口：必须在写锁里，UI 与 MCP 线程都要能看到同一个状态。
     ApplicationManager.getApplication().invokeAndWait {
-        if (currentRoot != nextRoot) server.fileTransferConfig.setRootFolder(nextRoot)
+        if (normalizeRemotePath(currentRoot) != normalizeRemotePath(nextRoot)) {
+            server.fileTransferConfig.setRootFolder(nextRoot)
+        }
         publish.setPathMappings(server.id, listOf(mapping))
         publish.setExcludedPaths(server.id, excludes)
     }
@@ -234,33 +220,21 @@ internal fun resolveMapping(rootFolder: String?, deployPath: String): Pair<Strin
 }
 
 /**
- * 认证方式要求的字段是空的 → 这条 SSH 配置连不上。
+ * `hosts.json` 的 `exclude`（相对 `localPath`）→ IDE Excluded Paths 的**本地绝对路径**。
  *
- * 最常见的原因是 IDE 里引用的密码没有保存到 PasswordSafe，或者私钥路径被删。
+ * 这一栏在 IDE 里就是本地文件（`isLocal = true`），并且按绝对路径做前缀匹配。
+ * 相对名虽然能写进 XML，但会报 "Path 'x' is not absolute"，也匹配不到任何文件。
  */
-internal fun credentialIssueOf(authType: String, password: String?, privateKeyPath: String?): String? =
-    when (authType) {
-        "PASSWORD" -> if (password == null) {
-            "authType=PASSWORD 但没有读到密码 —— IDE 里这条 SSH 配置可能没有保存密码"
-        } else {
-            null
-        }
-
-        "KEY_PAIR" -> if (privateKeyPath == null) "authType=KEY_PAIR 但没有私钥路径" else null
-        "OPEN_SSH" -> null
-        else -> "无法识别的 authType=$authType"
+internal fun resolveLocalExcludedPath(localRoot: String, entry: String): String {
+    val base = localRoot.trim().replace('\\', '/').trimEnd('/')
+    val raw = entry.trim().replace('\\', '/').removePrefix("./")
+    // `logs/`、`./logs`、`logs//app.log` 与 `logs`、`logs/app.log` 等价；
+    // IDE 的 Excluded Paths 需要稳定的绝对路径。
+    val parts = raw.split('/').filter { it.isNotEmpty() && it != "." }
+    val relative = parts.joinToString("/")
+    return when {
+        relative.isEmpty() -> base
+        base.isEmpty() -> "/$relative"
+        else -> "$base/$relative"
     }
-
-/**
- * IDE 里的 SSH 配置不完整（缺 host / 缺凭据）。
- *
- * 单独一个类型是为了让工具把它转成**可读的配置错误**，而不是 `internal_error`：
- * 这是用户要去 IDE 里修的东西，不是插件崩了。
- */
-internal class DeploymentConfigException(message: String) : RuntimeException(message)
-
-/** JetBrains 的路径宏：`$USER_HOME$` / `${USER_HOME}` 换成真实 home。 */
-private fun expandUserHomeMacro(path: String): String {
-    val home = System.getProperty("user.home").orEmpty()
-    return path.replace("\$USER_HOME\$", home).replace("\${USER_HOME}", home)
 }

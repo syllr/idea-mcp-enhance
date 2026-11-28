@@ -4,6 +4,75 @@
 
 ## [Unreleased]
 
+### 修复
+
+- Deployment 同步改完立即落盘（`SaveAndSyncHandler`），不再等 IDE 关闭。
+- 迁移到另一台 SSH 服务器生效，并清理同名副本。
+- 上传 / 下载在根目录不存在、目标是文件、目标不在 rootFolder 下时明确报错。
+- Windows 命令不存在 / cmdlet 报错返回非 0；对象输出正常格式化。
+- exclude 拒绝空串 / 绝对路径 / `..` / 通配符；顺序不再触发假的 updated。
+- run 工具：不再带残留实例、before-launch 失败报任务名与退出码、`run_docker` 遵守 canRun 并清 ANSI。
+- `docker_status` 明确只覆盖 Compose。
+- `run_docker` 失败时带回部署输出末尾（旁路读取终端最后 40 行 / 4 KB），不再只给一句 exit code。
+- `run_docker` 成功时带回 `composeServices`：每个服务的状态与容器原文状态（如 `Exited (0)`），
+  一次性任务（provision 等）不用再上机器 `docker ps` 确认。
+
+
+
+### Changed
+
+- **Run Lifecycle 工具按执行形态拆开**：`list_run_configurations` / `run_service` / `run_job` /
+  `run_docker` / `restart_service` / `stop_service` / `stop_job` / `service_status` / `job_status` /
+  `docker_deployment_status` / `list_running_services` / `list_running_jobs` /
+  `list_docker_deployments`，替换原来的 `rerun_run_configuration` / `stop_run_configuration` /
+  `list_running_configurations`。`run_service` / `run_job` 在目标已在跑时返回 `ALREADY_RUNNING`
+  而不是杀掉重来；只有 `restart_service` 会主动停 service。
+- **长任务改为 runID 续等（对齐 `remote_exec`）**：`run_job` / `run_docker` 第一次最多等 15s，
+  没结束就返回 `RUNNING` / `DEPLOYING` + `runID`；调用方拿 `runID` **立刻再调**，插件在服务端按
+  2s → 4s → 8s 退避等待，一到终态就返回。结果已交出后再传同一个 `runID` 会被拒绝；run 只保留
+  5 分钟。这样长构建 / 长部署不再撞 MCP 请求上限，也不需要调用方自己 sleep 或轮询。
+- **Docker 部署走 Docker 后端模型**：`DockerServerRuntimesManager` →
+  `DockerRuntimesManager.deploy(...)`，不依赖 remoteServers 的部署记录（Air 的 split 模式下它在
+  frontend，backend 读不到），也没有时间闩锁。同一配置在跑时返回 `ALREADY_DEPLOYING` + 该部署的
+  `runID`。
+- **Docker 项目状态新增 `PARTIAL`**：有服务在跑、但不是全部 UP/HEALTHY（例如故意停掉的 provision），
+  不再被误报成 `NOT_DEPLOYED`。
+- **Docker 粒度显式化**：`run_docker` / `docker_deployment_status` 的返回新增
+  `deploymentSource`（`compose` / `dockerfile` / `image`）与 `deploymentServices`
+  （空 = 整个项目的所有服务）。Docker 插件的粒度是「一条配置 = (server, 源, 可选服务子集)」，
+  compose 文件头部 ▶ 是整项目、每个服务行号 ▶ 是单服务，两者都走同一套 `docker-deploy`。
+- **Docker 部署显式复用连接**：`RemoteServer` 实例按 `(项目, server 名)` 缓存，部署时优先用已有的
+  `server runtime`（`getServerRuntime`），不再重新建连。Docker-over-SSH 只有一条 SSH 连接、sshd 默认
+  `MaxSessions 10`，channel 用满会 `error: no more sessions` 并让 sshj 断连；复用连接是唯一正确的做法
+  （断开重连只会再建一条，不解决问题）。
+- **`run_docker` 支持按次选择服务**：`services: ["web", "sleeper"]` 只部署这几个服务；
+  覆盖只作用于部署配置的**副本**，不写回原配置，也不会为每种组合新建/持久化 run configuration。
+  `services: []` = 所有服务，省略 = 沿用配置自己的选择。
+- **`force` 只在能可靠取消的地方提供**：`run_service` / `run_job` 支持 `force: true`（先停再起）；
+  `run_docker` **不支持** —— `dispose()` / `cancelCurrentProcess()` 会把 Docker 插件的
+  `ComposeApplicationRuntime` 弄坏，重建连接又会挂死，没有可靠的公开取消入口。
+- **新增 Docker 工具**：`list_compose_projects`（compose 项目与服务状态）、`list_docker_deployments`
+
+### Removed
+
+- **Remote Process 类型整体移除**：`configurationType`、启动/查找/同步/SSH 实现、`deploy_remote_process`
+  与 `list_remote_processes` 两个 MCP 工具、相关测试与文档。远程部署统一走 Docker Compose /
+  Dockerfile / Docker Image。
+
+### Fixed
+
+- **`docker-deploy` 触发时的 NPE**：`ProgramRunner.Callback.processStarted` 的 `descriptor` 现在可为
+  null（`DeployToServerState.execute` 按设计返回 null），不再把已经触发的部署误报成启动失败。
+
+## [0.1.17] - 2026-11-24
+
+### Changed
+
+- **Windows 部署机的 `deployPath` 写法明确为 `/C:/app`**：远端路径仍必须以 `/` 开头 —— IDEA 的
+  Deployment 走 commons-vfs2，只把 `/` 开头当绝对路径；裸盘符 `C:/app` 会被当成相对路径拼到家目录
+  后面。工具 schema、错误提示与代码注释同步改写，不再笼统写成「POSIX 绝对路径」。
+  `localPath` 规则不变：仍是相对项目根的 `/` 路径，由插件解析成本机路径，与本机 OS 无关。
+
 ## [0.1.16] - 2026-11-23
 
 ### Added

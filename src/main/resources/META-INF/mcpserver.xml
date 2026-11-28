@@ -25,9 +25,16 @@
     <depends optional="true" config-file="deployment.xml">com.jetbrains.plugins.webDeployment</depends>
 
     <!--
+      Docker 工具（compose / container / image）额外需要内置的 Docker 插件。
+      同样用 config-file 链式声明：没有 Docker 插件时 docker.xml 不会被读取，
+      引用 com.intellij.docker.* 的类也就不会加载。
+    -->
+    <depends optional="true" config-file="docker.xml">Docker</depends>
+
+    <!--
       项目环境变量：五个 provider 各自只在对应插件存在时注册（Java 用核心 API，直接写在 extensions 里）。
-      这一能力**不依赖 Terminal 插件** —— 本地终端已经移除，`get_project_env` 只是 OpenCode 的
-      `shell.hook("create.before")` 的数据通道。
+      这一能力**不依赖 Terminal 插件** —— 本地终端已经移除，`get_project_context` 是 OpenCode 的
+      `shell.hook("create.before")` 数据通道里的 `env` 字段。
     -->
     <depends optional="true" config-file="maven-env.xml">org.jetbrains.idea.maven</depends>
     <depends optional="true" config-file="node-env.xml">JavaScript</depends>
@@ -35,25 +42,27 @@
     <depends optional="true" config-file="python-env.xml">com.intellij.modules.python</depends>
 
     <extensions defaultExtensionNs="com.intellij">
-        <!-- 项目环境变量工具：只给 OpenCode 的 shell hook 调用，不进模型可见的工具表。 -->
+        <!-- 项目环境变量 provider：Java 用核心 API，直接在这里注册。 -->
         <postStartupActivity
                 implementation="com.shenyuanlaolarou.ideamcpenhance.mcp.JavaTerminalEnvRegistrar"/>
-        <mcpServer.mcpToolsProvider
-                implementation="com.shenyuanlaolarou.ideamcpenhance.mcp.ProjectEnvToolsProvider"/>
 
-        <!-- 五个项目环境 provider 注册到这里，get_project_env 聚合它们。 -->
+        <!--
+          唯一的「读」数据通道：项目路径 + SDK 环境 + SSH 配置 + Deployment 映射 + 配置问题。
+          只给 OpenCode 调用（探活 / shell 注入 / remote_shell / 映射对账），不进模型可见的工具表。
+        -->
+        <mcpServer.mcpToolsProvider
+                implementation="com.shenyuanlaolarou.ideamcpenhance.mcp.SessionContextToolsProvider"/>
+
+        <!-- 五个项目环境 provider 注册到这里，get_project_context 聚合它们。 -->
         <projectService
                 serviceImplementation="com.shenyuanlaolarou.ideamcpenhance.mcp.ProjectTerminalEnvRegistry"/>
 
-        <mcpServer.mcpToolsProvider
-                implementation="com.shenyuanlaolarou.ideamcpenhance.mcp.RunLifecycleToolsProvider"/>
+        <!-- 环境采集的 60s 缓存：env 要碰项目模型，不能跟着 10s 轮询重算。 -->
+        <projectService
+                serviceImplementation="com.shenyuanlaolarou.ideamcpenhance.mcp.SessionContextEnvironmentCache"/>
 
-        <!--
-          部署：同步 + 启动，但不产生 Run 会话（Run 窗口里没有它，Stop 也停不到它）。
-          启停 / 状态仍然用内置的 run configuration 工具，这里只补内置工具没有的这个动作。
-        -->
         <mcpServer.mcpToolsProvider
-                implementation="com.shenyuanlaolarou.ideamcpenhance.mcp.RemoteProcessToolsProvider"/>
+                implementation="com.shenyuanlaolarou.ideamcpenhance.mcp.RunTargetToolsProvider"/>
 
         <!--
           定义态：查看一条 Run Configuration 的全貌（只读，不写盘）。

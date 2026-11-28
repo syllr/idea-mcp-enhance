@@ -2,17 +2,16 @@
   链式 optional 依赖的**里层**：只有 com.intellij.mcpServer（外层，见 plugin.xml）与
   com.jetbrains.plugins.webDeployment（见 mcpserver.xml）**都在**时，这个文件才会被读取。
 
-  这里注册 Deployment 工具：
+  这里注册 Deployment 的写通道与传输：
 
-  - get_ssh_servers：读 SSH 配置 + 凭据，给 OpenCode 的 remote_exec 用
   - sync_deployments：把 hosts.json 的 deployment 推到 IDE 的 Deployment 面板
+  - upload_deployment / download_deployment：触发 IDE 自己的传输（File Transfer 面板）
+  - DeploymentContextLoader：给 get_project_context 提供映射（由 core 反射调用）
 
   它们引用了 com.jetbrains.plugins.webDeployment.*，因此**必须在确认该插件存在之后才被加载**——
   config-file 机制正好给的就是这一点：插件不在，这个文件根本不会被读取，
-  这些类也就永远不会被解析。
-
-  远程执行在 OpenCode 侧（`opencode-idea` 的 `remote_exec`）：它通过
-  `get_ssh_servers` 拿 SSH 配置与凭据，自己用 SSH 跑命令。
+  这些类也就永远不会被解析。core 里的 get_project_context 用反射找 DeploymentContextLoader：
+  类加载失败时降级成空 mappings + 一条 deployment_plugin_missing，环境通道照常可用。
 
   扩展点全名：com.intellij.mcpServer.mcpToolsProvider
 -->
@@ -20,6 +19,7 @@
     <extensions defaultExtensionNs="com.intellij">
         <mcpServer.mcpToolsProvider
                 implementation="com.shenyuanlaolarou.ideamcpenhance.mcp.DeploymentToolsProvider"/>
-
+        <mcpServer.mcpToolsProvider
+                implementation="com.shenyuanlaolarou.ideamcpenhance.mcp.DeploymentTransferToolsProvider"/>
     </extensions>
 </idea-plugin>

@@ -24,7 +24,7 @@ import kotlinx.serialization.json.putJsonObject
 
 /** 一个配置的完整快照。 */
 internal data class RunConfigurationInspection(
-    val configurationName: String,
+    val runConfig: String,
     val typeId: String,
     val typeDisplayName: String,
     /** IDE 是否认识这个类型。false = 插件没装，配置以 `Unknown` 类型加载（但文件里的 `type` 属性仍在）。 */
@@ -67,7 +67,7 @@ internal data class RunBeforeLaunchTask(
 /** 前置任务的形状。 */
 internal fun RunBeforeLaunchTask.toJson(): JsonObject = buildJsonObject {
     put("taskKind", step.taskKind)
-    put("name", step.configurationName)
+    put("name", step.runConfig)
     put("typeId", step.configurationType)
     put("enabled", step.enabled)
     putJsonArray("recentRuns") { recentRuns.forEach { add(it.toJson()) } }
@@ -75,7 +75,7 @@ internal fun RunBeforeLaunchTask.toJson(): JsonObject = buildJsonObject {
 
 /** `inspect` 的完整 JSON。 */
 internal fun RunConfigurationInspection.toJson(): JsonObject = buildJsonObject {
-    put("configurationName", configurationName)
+    put("runConfig", runConfig)
     put("type", typeId)
     put("typeDisplayName", typeDisplayName)
     put("typeKnown", typeKnown)

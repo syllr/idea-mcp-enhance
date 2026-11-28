@@ -8,18 +8,16 @@ import com.intellij.mcpserver.projectOrNull
 import com.intellij.openapi.project.Project
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.coroutines.coroutineContext
 
 /**
- * 把 SSH 配置与 Deployment 的能力挂到 IDE 内置的 MCP Server 上。
+ * Deployment 的**写**通道：`hosts.json` → IDE 的 Deployment 面板。
  *
- * 两个工具都是 **OpenCode 的数据通道**，不进模型可见的工具表：
- *
- * - `get_ssh_servers`：SSH 配置 + 凭据（`remote_exec` 用它连机器）
- * - `sync_deployments`：`hosts.json` → IDE 的 Deployment 面板
+ * 读通道（SSH 配置 / 映射）已经合并进 `get_project_context`；传输在上传 / 下载工具里。
  *
  * ## 前提条件由链式 optional 依赖把守（不是运行时检查）
  *
@@ -32,16 +30,16 @@ import kotlin.coroutines.coroutineContext
  */
 class DeploymentToolsProvider : McpToolsProvider {
 
-    override fun getTools(): List<McpTool> = listOf(GetSshServersTool(), SyncDeploymentsTool())
+    override fun getTools(): List<McpTool> = listOf(SyncDeploymentsTool())
 }
 
 /**
- * 工具共用的骨架：兜住异常 → 跑具体逻辑。
+ * Deployment 工具的共用骨架：兜住异常 → 跑具体逻辑。
  *
  * 与 `BaseRunTool` 同样的理由：MCP 工具把异常抛出去，agent 拿到的是不可读的失败；
  * 统一转成 [McpToolCallResult.error]，让失败至少是可读的结构化结果。
  */
-private abstract class BaseDeploymentTool : McpTool {
+internal abstract class BaseDeploymentTool : McpTool {
 
     // 参数名与父接口保持一致（`McpTool.call(args)`），避免具名实参调用时对不上。
     final override suspend fun call(args: JsonObject): McpToolCallResult = try {
@@ -49,6 +47,9 @@ private abstract class BaseDeploymentTool : McpTool {
     } catch (e: DeploymentConfigException) {
         // 配置问题得让调用方转给用户去改，不能包成 internal_error。
         McpToolCallResult.error("[deployment_config_incomplete] ${e.message}", null)
+    } catch (e: TransferStillRunningException) {
+        // force 没能把旧传输停下来：旧传输仍在写远端，不能再起一条。
+        McpToolCallResult.error("[transfer_busy] ${e.message}", null)
     } catch (e: Throwable) {
         val detail = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName
         McpToolCallResult.error("Tool ${descriptor.name} failed: $detail", null)
@@ -57,41 +58,10 @@ private abstract class BaseDeploymentTool : McpTool {
     protected abstract suspend fun body(arguments: JsonObject): McpToolCallResult
 
     /** 取当前 MCP 调用所属的项目。项目被关掉 / 会话没有绑定项目时返回 null。 */
-    protected suspend fun currentProject(): Project? = coroutineContext.projectOrNull
+    internal suspend fun currentProject(): Project? = coroutineContext.projectOrNull
 
-    protected fun invalidArgument(message: String): McpToolCallResult =
+    internal fun invalidArgument(message: String): McpToolCallResult =
         McpToolCallResult.error("[invalid_argument] $message", null)
-}
-
-// ---------------------------------------------------------------------------
-// get_ssh_servers（凭据通道，调用方是 opencode-idea 的 remote_exec）
-// ---------------------------------------------------------------------------
-
-private class GetSshServersTool : BaseDeploymentTool() {
-
-    override val descriptor: McpToolDescriptor = getSshServersDescriptor
-
-    override suspend fun body(arguments: JsonObject): McpToolCallResult {
-        val project = currentProject() ?: return McpToolCallResult.error(
-            "$GET_SSH_SERVERS_TOOL_NAME: no project is bound to this MCP session.",
-            null,
-        )
-
-        val servers = sshServersWithCredentials(project)
-        val report = DeploymentCredentialsReport(servers)
-        // summary 里绝不能出现凭据字段：它是唯一会稳定到达调用方日志 / 模型的部分，
-        // 密码只在 structuredContent 里，由 opencode-idea 直接消费。
-        val summary = buildString {
-            append("Found ").append(report.servers.size).append(" SSH configuration(s) with credentials:\n")
-            report.servers.forEach { server ->
-                append("- ").append(server.name)
-                append(' ').append(server.host).append(':').append(server.port)
-                append(' ').append(server.username)
-                append(" [").append(server.authType).append("]\n")
-            }
-        }.trimEnd()
-        return McpToolCallResult.text(summary, report.toJson())
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -144,12 +114,21 @@ private class SyncDeploymentsTool : BaseDeploymentTool() {
         val deployPath = record["deployPath"]?.jsonPrimitive?.content?.trim().orEmpty()
         if (name.isEmpty() || localPath.isEmpty() || deployPath.isEmpty()) return null
 
-        val exclude = record["exclude"]?.let { element ->
-            runCatching { element.jsonArray }.getOrNull()
-        } ?: JsonArray(emptyList())
-        val paths = exclude.map { it.jsonPrimitive.content.trim() }.filter { it.isNotEmpty() }
-        // 和 hosts.json 的契约一致：只接受路径前缀与精确文件，不认通配。
-        if (paths.any { it.contains('*') || it.contains('?') }) return null
+        // 没传 = 空列表；传了但不是字符串数组 → 拒绝。
+        // 之前非数组会被静默当成空列表，从而**清空**已有排除项（数据损失）。
+        val excludeElement = record["exclude"]
+        val exclude = if (excludeElement == null) {
+            JsonArray(emptyList())
+        } else {
+            runCatching { excludeElement.jsonArray }.getOrNull() ?: return null
+        }
+        // 保留空串与非法条目，交给 syncDeployments 里的 requireValidExcludes 逐条报错
+        // （这里过滤掉会让 "exclude: [\"\"]" 静默变成「没有 exclude」）。
+        val paths = exclude.map { element ->
+            val primitive = element as? JsonPrimitive ?: return null
+            if (!primitive.isString) return null
+            primitive.content.trim()
+        }
 
         return DeploymentSyncRequest(name, localPath, deployPath, paths)
     }

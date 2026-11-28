@@ -13,13 +13,13 @@ import kotlinx.serialization.json.putJsonArray
  *
  * 两个工具各有一条边界：
  *
- * - `get_ssh_servers`：只读 IDE 的 SSH 配置（host / 凭据）。deployment、mapping、排除项
+ * - `get_project_context.servers`：只读 IDE 的 SSH 配置（host / 凭据）。deployment、mapping、排除项
  *   全部由 `hosts.json` 维护，这里不返回。
  * - `sync_deployments`：把 `hosts.json` 里的 deployment 推到 IDE 的 Deployment 面板。
  */
 
 /**
- * 一条 SSH 配置的连接凭据，给 `get_ssh_servers` 用。
+ * 一条 SSH 配置的连接凭据，给 `get_project_context.servers` 用。
  *
  * @param name SSH 配置名（`SshConfig.name`），也是 OpenCode 侧的服务器主键。
  * @param authType PASSWORD / KEY_PAIR / OPEN_SSH。调用方据此决定用 `password` 还是
@@ -50,7 +50,7 @@ data class DeploymentServerCredentials(
     }
 }
 
-/** `get_ssh_servers` 的完整返回。 */
+/** `get_project_context.servers` 的完整返回。 */
 data class DeploymentCredentialsReport(val servers: List<DeploymentServerCredentials>) {
     fun toJson(): JsonObject = buildJsonObject {
         putJsonArray("servers") { for (server in servers) add(server.toJson()) }
@@ -62,7 +62,7 @@ data class DeploymentCredentialsReport(val servers: List<DeploymentServerCredent
  *
  * @param deployPath **绝对**远端目录。IDE 的 mapping 存的是相对 rootFolder 的路径，
  *   转换在 `DeploymentAccess` 里做。
- * @param exclude 路径前缀或精确文件；不支持 `*` / `?`。
+ * @param exclude 相对 localPath 的路径前缀或精确文件；不支持 `*` / `?`，也不递归（嵌套目录单独写）。
  */
 data class DeploymentSyncRequest(
     val name: String,

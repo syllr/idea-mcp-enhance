@@ -62,7 +62,10 @@ prompt 那一半不联网、不起进程、不读配置文件；MCP 那一半只
     │   ├── RunLifecycleModels.kt        纯数据 + 纯函数：状态快照 → JSON
     │   ├── RunLifecycleSchemas.kt       工具描述符 / 输入 schema / 参数解析
     │   ├── RunConfigAccess.kt           平台接线：RunManager / RunContentManager / ProcessHandler
-    │   ├── RunLifecycleToolsProvider.kt 运行态 3 个 McpTool + 异常兜底
+    │   ├── RunLifecycleToolsProvider.kt BaseRunTool + 共享常量 / 辅助函数
+    │   ├── RunTargetTools.kt            三类 run 工具（service / job / docker）
+    │   ├── RunTargetSchemas.kt          run 工具描述符 / 输入输出 schema
+    │   ├── RunHandles.kt                runID 生成 / 服务端退避 / 保留期
     │   ├── RunLogModels.kt              纯：日志键 / 文件名 / 历史条目 JSON
     │   ├── RunLogAccess.kt              平台：启动即采集输出、写 sidecar、扫历史、清理
     │   ├── RunConfigNaming.kt           纯：`[os@]base[@env]` 解析
@@ -73,22 +76,21 @@ prompt 那一半不联网、不起进程、不读配置文件；MCP 那一半只
     │   ├── RunConfigDefinitionAccess.kt       平台：读 `.run.xml`、解析 options/envs/method
     │   ├── RunConfigDefinitionSchemas.kt      `inspect` 的描述符
     │   └── RunConfigDefinitionToolsProvider.kt
-    ├── Remote Process / Deployment
-    │   ├── RemoteProcessRunConfiguration.kt   配置类型 + SettingsEditor
-    │   ├── RemoteProcessRunProfileState.kt    Run 状态：同步 + SSH 启动
-    │   ├── RemoteProcessFinder.kt / RemoteProcessHosts.kt
-    │   ├── RemoteProcessSync.kt / RemoteSshClient.kt
-    │   ├── RemoteProcessToolsProvider.kt      deploy_remote_process / list_remote_processes
-    │   ├── RemoteProcessDeploySchemas.kt
+    ├── Docker / Deployment
+    │   ├── DockerToolsProvider.kt            run_docker + Docker 后端模型的只读工具
     │   ├── DeploymentModels.kt / DeploymentSchemas.kt
-    │   ├── DeploymentAccess.kt               全插件唯一 import webDeployment 的文件
-    │   └── DeploymentToolsProvider.kt        get_ssh_servers / sync_deployments
-    ├── 项目环境（get_project_env）
+    │   ├── DeploymentAccess.kt               写：hosts.json → IDE 的 Deployment
+    │   ├── DeploymentContextLoader.kt        读：IDE Deployment 面板 → get_project_context
+    │   ├── DeploymentTransfer.kt             触发 IDE 自己的上传 / 下载
+    │   ├── DeploymentToolsProvider.kt        sync_deployments
+    │   └── DeploymentTransferToolsProvider.kt upload_deployment / download_deployment
+    ├── 会话上下文（get_project_context）
+    │   ├── SessionContextModels.kt / SessionContextSchemas.kt
+    │   ├── SessionContextToolsProvider.kt    工具 + env 60s 缓存 + 反射读取 deployments
+    │   ├── SshConfigAccess.kt                平台：读 SSH 配置与凭据（不依赖 webDeployment）
     │   ├── TerminalEnv.kt                    纯聚合：5 个 provider 按固定顺序拼 PATH
     │   ├── JavaTerminalEnv.kt / NodeTerminalEnv.kt / GoTerminalEnv.kt
-    │   ├── MavenTerminalEnv.kt / PythonTerminalEnv.kt
-    │   ├── ProjectEnvSchemas.kt
-    │   └── ProjectEnvToolsProvider.kt
+    │   └── MavenTerminalEnv.kt / PythonTerminalEnv.kt
     └── 公共
         ├── McpToolBase.kt                    异常兜底 / 参数错误 / 项目解析
         └── LocalPath.kt
@@ -96,19 +98,25 @@ prompt 那一半不联网、不起进程、不读配置文件；MCP 那一半只
     └── AgentThreadsRightLayoutExtension.kt  默认布局扩展：air.threads 停靠右栏
 ```
 
-**运行态**：`list_running_configurations` / `stop_run_configuration` / `rerun_run_configuration`，
-靠 `ProcessHandler` 而不是命令行匹配。
+**运行态**：按形态分三类 ——
+service（`run_service` / `restart_service` / `stop_service` / `service_status`）、
+job（`run_job` / `stop_job` / `job_status`）、
+docker（`run_docker` / `docker_status` / `list_compose_projects`）；
+列表用 `list_run_configurations` / `list_running_services` / `list_running_jobs`。
+service / job 靠 `ProcessHandler` 而不是命令行匹配；docker 走 Docker 后端模型。
 
 **定义态**：只有 `inspect_run_configuration`（只读）。配置的新增 / 修改 / 删除回 IDE 界面；
 可重复的流程走 job skill，不由 agent 代写 `.run/`。
 
-**Remote Process / Deployment**：`deploy_remote_process` / `list_remote_processes` 是模型可见工具；
-`get_ssh_servers` / `sync_deployments` 是隐藏的数据通道。文件传输与远端命令走
-`RemoteSshClient` / `RemoteProcessSync` 的 SSH 实现，deployment 仅用于拿凭据与路径映射。
+**Docker / Deployment**：`run_docker` 及三个只读工具是模型可见工具；`sync_deployments` /
+`upload_deployment` / `download_deployment` 是隐藏的数据通道。部署走 `DockerServerRuntimesManager` →
+`DockerRuntimesManager`（Docker 后端模型）。文件传输走 IDE 自己的 Deployment 传输链路（进度在 File Transfer 面板），
+远端命令走 opencode-idea 的 `remote_shell`。
 
-**项目环境（`get_project_env`）**：`opencode-idea` 在 `shell.hook("create.before")` 里直接调用，
-把 IDE 里配的 SDK / runtime 变成 `{ PATH, variables }`，由那边前置拼到 OpenCode 原生 shell 的 PATH 上。
-它不是给模型用的工具。`project_sdk_terminal` 与本地 `terminal_read` 分支已经整体移除。
+**会话上下文（`get_project_context`）**：`opencode-idea` 唯一的「读」数据通道 —— 探活、shell 注入、
+`remote_exec`、部署对账都用它。一次返回 `projectPath` / `env` / `servers` / `deployments` / `problems`（每次全量，无状态：
+没有 `since` / `revision` / `unchanged`，幂等由调用方的「内容没变不写盘」保证）。`env` 在 IDE 内 60s 缓存（采集要碰项目模型），
+`servers` / `deployments` 每次重读。它不是给模型用的工具。`project_sdk_terminal` 与本地 `terminal_read` 分支已经整体移除。
 
 | 层                                    | 允许                                                | 禁止                                      | 测试方式                                            |
 |---------------------------------------|-----------------------------------------------------|-------------------------------------------|-----------------------------------------------------|
@@ -119,7 +127,8 @@ prompt 那一半不联网、不起进程、不读配置文件；MCP 那一半只
 | `mcp/DeploymentModels` / `Schemas`       | 字符串、JsonObject、mcpserver 的 descriptor 类型    | 平台 import、IO、**webDeployment import** | 纯 JUnit 4（秒级）                                  |
 | `mcp/DeploymentAccess`                   | webDeployment + 平台 API（**全插件唯一允许处**）    | 字符串格式化 / 手写 JSON                  | 只能 `runIde` 手工验证（需要真的服务器）            |
 | `mcp/DeploymentToolsProvider`            | 编排（前提由 config-file 把守，**没有**运行时检查） | 在 EP 注册之前碰 webDeployment 类型       | 描述符 / 纯函数有单测                               |
-| `mcp/RemoteProcess*`                     | 平台 API + `com.intellij.ssh`                       | 字符串格式化 / 手写 JSON                  | 纯函数单测 + `runIde` 手工验证                      |
+| `mcp/RunTarget*` / `RunHandles`           | mcpserver descriptor、JsonObject、纯函数             | 平台 import、IO                           | 纯 JUnit 4（`RunLifecycleSchemaTest`）              |
+| `mcp/DockerToolsProvider`                 | `com.intellij.docker.*` + 平台 API                  | 字符串格式化 / 手写 JSON                  | 只能在装了 Docker 插件的 IDE 里 `runIde` 手工验证     |
 | `mcp/ProjectEnv*` / `*TerminalEnv`       | 平台 API                                            | 字符串格式化 / 手写 JSON                  | 纯 JUnit 4（`ProjectEnvTest`）                      |
 
 测试根: `src/test/kotlin/com/shenyuanlaolarou/ideamcpenhance/`
@@ -132,10 +141,9 @@ prompt 那一半不联网、不起进程、不读配置文件；MCP 那一半只
 | `mcp/RunLogAndNamingTest`              | 纯 JUnit 4（24 例）    | 命名文法 / 日志键与文件名 / 历史条目 null 键 / 列表精简形状 / 定义态 schema                 | ✅ 通过         |
 | `mcp/RunLogTailTest`                   | 纯 JUnit 4（5 例）     | 日志尾部预览的截断与边界                                                                    | ✅ 通过         |
 | `mcp/RunKindTest`                      | 纯 JUnit 4（8 例）     | job / server 判定                                                                           | ✅ 通过         |
-| `mcp/RemoteProcessKindTest`            | 纯 JUnit 4（4 例）     | `RemoteProcess` 恒为 server / 运行时长解析                                                                 | ✅ 通过         |
 | `mcp/LocalPathTest`                    | 纯 JUnit 4（5 例）     | 本地路径规范化                                                                              | ✅ 通过         |
 | `mcp/DeploymentMappingTest`            | 纯 JUnit 4（3 例）     | `deployPath` → IDE「rootFolder + 相对路径」的映射                                          | ✅ 通过         |
-| `mcp/ProjectEnvTest`                   | 纯 JUnit 4（2 例）     | `get_project_env` 的返回形状 / provider 固定顺序                                            | ✅ 通过         |
+| `mcp/ProjectEnvTest`                   | 纯 JUnit 4（2 例）     | `get_project_context` 的输出 schema / provider 固定顺序                                     | ✅ 通过         |
 | `prompt/actions/EditorDiagnosticsTest` | `BasePlatformTestCase` | 诊断采集能从 markup model 捞出编译错误                                                      | ⛔ 禁用（见下） |
 
 ### 测试纪律：不要随便写断言
@@ -166,17 +174,16 @@ prompt 那一半不联网、不起进程、不读配置文件；MCP 那一半只
 | 改 rerun / stop 的可重入语义             | `RunLifecycleModels.kt` 的 `rerunBlockedReason` / `startBlockedReason` + `RunConfigAccess.kt` 的 `hasPendingRunContent` + 平台启动门 |
 | 改 `projectPath` / `outputSchema` 的对齐 | `mcp/RunLifecycleSchemas.kt` 的 `PROJECT_PATH_DESCRIPTION` + 三个 `*Descriptor` 的第 7 个参数                                                                                                       |
 | 加一个新 MCP 工具                        | `mcp/RunLifecycleToolsProvider.kt` 加一个 `BaseRunTool` 子类 + 在 `getTools()` 里注册                                                                                                               |
-| 改 `get_ssh_servers` 的字段        | `mcp/DeploymentModels.kt` 的 `DeploymentServerCredentials.toJson()` + `mcp/DeploymentSchemas.kt` + `DeploymentSchemaTest`                                                                          |
+| 改 SSH 凭据字段                    | `mcp/DeploymentModels.kt` 的 `DeploymentServerCredentials.toJson()` + `mcp/SessionContextSchemas.kt` + `DeploymentSchemaTest`                                                                       |
 | 改它读哪些 server / 凭据                  | `DeploymentAccess.kt`（**唯一允许 import webDeployment 的文件**）                                                                                                                                    |
 | 改项目环境变量的 provider / 顺序         | `mcp/TerminalEnv.kt`（枚举顺序 + 聚合）+ 各 `*TerminalEnv.kt` + `mcp/ProjectEnvSchemas.kt`（返回契约）                              |
-| 改 `get_project_env` 的调用方            | `opencode-idea` 的 `src/plugin.js`：`loadProjectEnv` / `shell.hook("create.before")` / `env-unready` 状态                          |
+| 改 `get_project_context` 的调用方        | `opencode-idea` 的 `src/plugin.js`：`loadProjectEnv` / `shell.hook("create.before")` / 探活 / 10s 定时器                           |
 | 改远程执行（已移出本插件）               | `opencode-idea` 的 `src/remote/`（`hosts.js` 三级合并 / `ssh.js` 执行 / `tools.js` 工具与缓存）                                       |
 | 改运行日志的采集 / 落盘 / 清理           | `mcp/RunLogAccess.kt`（抓点、大小上限、sidecar、历史扫描）+ `mcp/RunLogModels.kt`（键 / 文件名 / JSON）                                                                                             |
 | 改配置名的解析规则                       | `mcp/RunConfigNaming.kt` + `RunLogAndNamingTest`                                                                                                                                                    |
 | 改 `inspect` 返回的字段                  | `mcp/RunConfigDefinitionModels.kt` + `RunConfigDefinitionSchemas.kt` + `RunLogAndNamingTest`                                                                                                        |
-| 改 Remote Process 的部署 / 启动          | `mcp/RemoteProcessRunProfileState.kt` + `mcp/RemoteProcessSync.kt` + `mcp/RemoteSshClient.kt`                                                                                                      |
-| 改 `deploy_remote_process` / `list_remote_processes` | `mcp/RemoteProcessDeploySchemas.kt` + `mcp/RemoteProcessToolsProvider.kt`                                                                                                                  |
-| 改 Remote Process 配置页                 | `mcp/RemoteProcessRunConfiguration.kt`（`SettingsEditor`）                                                                                                                                          |
+| 改三类 run 工具 / runID 协议             | `mcp/RunTargetTools.kt` + `mcp/RunTargetSchemas.kt` + `mcp/RunHandles.kt`                                                                                                                            |
+| 改 Docker 部署 / 只读状态                | `mcp/DockerToolsProvider.kt`（部署同步、模型读取、单飞、services 覆盖）                                                                                                                              |
 | 改 `sync_deployments`                    | `mcp/DeploymentAccess.kt` + `mcp/DeploymentModels.kt` + `mcp/DeploymentSchemas.kt`                                                                                                                  |
 | 改插件显示名 / 版本号                    | `gradle.properties` 的 `pluginName` / `pluginVersion`                                                                                                                                               |
 | 改「Agent Sessions」的默认停靠位置        | `ui/AgentThreadsRightLayoutExtension.kt` + `plugin.xml` 的 `<defaultToolWindowLayout>`（`order` 只能写 `last`，理由见该类注释）                                                                     |
@@ -185,7 +192,7 @@ prompt 那一半不联网、不起进程、不读配置文件；MCP 那一半只
 
 - **包名 = `com.shenyuanlaolarou.ideamcpenhance`**: 也是 `pluginGroup` / plugin id 的命名空间
 - **prompt 的格式化逻辑必须放 `prompt/format/` 且是纯函数**; MCP 的 JSON 构造必须放在对应的纯数据层
-  （`RunLifecycleModels.kt` / `DeploymentModels.kt` / `RemoteProcessDeploySchemas.kt` 等）
+  （`RunLifecycleModels.kt` / `RunTargetTools.kt` / `DeploymentModels.kt` 等）
 - **MCP 那半必须能独立于 MCP Server 消失**: 任何引用 `com.intellij.mcpserver.*` 的类 **只能**由 `META-INF/mcpserver.xml`
   触发加载，`plugin.xml` 主文件里不许出现
 - **禁止使用 `@TestOnly` / `@Internal` 的平台 API**; 尤其禁止 `com.intellij.execution.impl.*`
@@ -295,11 +302,9 @@ unzip -l build/distributions/idea-mcp-enhance-*.zip
 - **取进程号别用 `getNativePid()`**（`@ApiStatus.Experimental`）—— 用 `BaseProcessHandler.getProcess().pid()`
 - **MCP Server 只认 header `IJ_MCP_SERVER_PROJECT_PATH` 或入参 `projectPath` 决定项目** —— 每个工具的 schema 都要声明 `projectPath`（可空、不进 `required`）
 - **单次工具调用能否超长，取决于客户端有没有挂 `GET /stream` 的 SSE 流** —— 挂了流（OpenCode 这类标准 streamable-http 客户端）会话一直活着，实测 300 秒调用正常返回；只发 POST 不挂流会被 IDE 当 pending transport，`PENDING_TRANSPORT_TIMEOUT = 15s` 后清掉会话（日志 `Pending StreamableHttp transport timed out`），工具算完也送不回，客户端拿到空 404
-- **`rerun` 的三道前置判定别删**：中间态拒绝 / 旧实例没停干净不启动 / 平台启动门
+- **`run_service` / `run_job` 的三道前置判定别删**：中间态拒绝 / 旧实例没停干净不启动 / 平台启动门
 - **job / server 由配置自己在 `<envs>` 里声明**（缺省 job；`IDEA_MCP_ENHANCE_SERVER_RUN_CONFIG=true` 表示 server，变量名与缺省一致，不用在脑子里取反）：平台没有任何 API 能区分二者。**别往 `.run.xml` 塞自定义 `<option>`** —— `RunnerAndConfigurationSettingsImpl.writeScheme()` 每次从 `Element("configuration")` 重拼，未知标签会在用户下次保存该配置时静默消失；`<envs>` 是配置类型自己序列化的字段，不会丢
-- **`list_running_configurations` 只报活会话，Before launch 跑完就消失** —— 看不到构建 ≠ 没执行：父配置在跑就说明前置步骤早跑完了。所以列表条目带 `beforeRunTasks[].lastRun`（含退出码与日志路径）与 `beforeLaunchOf`，文本摘要也点明关系
-- **`RemoteProcess` 恒为 server** —— 它的 Run 会话跟随远端日志、永不终止，等退出就是等死（内置 `execute_run_configuration` 正是因此挂死）
-- **启动 Remote Process 时临时打开 `autoReplace`** —— 否则远端已有同名进程会走 `Messages.showYesNoDialog`（`invokeAndWait` 模态框），无头场景没人点，调用一直挂着
+- **`list_running_services` / `list_running_jobs` 只报活会话，Before launch 跑完就消失** —— 看不到构建 ≠ 没执行：父配置在跑就说明前置步骤早跑完了。所以列表条目带 `beforeRunTasks[].lastRun`（含退出码与日志路径）与 `beforeLaunchOf`，文本摘要也点明关系
 - **`ProcessAdapter` 在 2026.2 已废弃** —— 直接实现 `ProcessListener`，只覆写 `onTextAvailable`
 - **错误结果里没有 `structuredContent`**（只有 `isError == false` 且注册表开关打开才有）⇒ 错误的关键信息一律写进 text
 - **沙箱里的 `config/disabled_plugins.txt` 基本都是陈旧残留** —— 插件加载失败先看它
@@ -313,24 +318,29 @@ unzip -l build/distributions/idea-mcp-enhance-*.zip
   非 last 之后」形成环，平台直接抛 `SortingException`；两条都写 `last` 时按注册顺序排列，第三方插件晚于
   内置插件注册，所以能覆盖内置 `air-plugin` 对 `air.threads` 的左栏设置
 - **平台可能为「这个配置能不能跑」弹模态框，永久卡死 EDT** ⇒ 工具侧必须主动判断「现在是不是有模态对话框在等用户」
-- **`rerun` 的"结果未知"**：`started` / `runningAfter` 为 `null`（不知道）—— 别把 `null` 和 `false` 混起来。
-  server 的**正常**返回就是 `triggered = true` + `started = null`，这不是异常
+- **`run_service` 的"结果未知"**：`started` / `runningAfter` 为 `null`（不知道）—— 别把 `null` 和 `false` 混起来。
+  service 的**正常**返回就是 `triggered = true` + `started = null`，这不是异常。
+- **`run_job` / `run_docker` 没在 15s 内结束时返回 `RUNNING` / `DEPLOYING` + `runID`** —— 这是正常结果，
+  调用方立刻带同一个 `runID` 再调；插件自己按 2s → 4s → 8s 退避
 - **`stop` 必须处理「启动在飞」**（`rerun` 异步提交后进程可能还没挂上）—— 报「没在跑」是假话
 - **克隆 = 读源文件改名** —— 只换 `<configuration>` 里的 `name`，不动 `run_configuration_name`；源不在 `.run/` 必须拒绝
 - **Marketplace 新插件 id 的首个版本必须网页手动上传**，之后 `publishPlugin` 才能推新版本
 - **`webDeployment` 是产品内部实现，不是平台 API**（只在 Ultimate 有）⇒ 引用它的类只能在确认插件存在后才加载（链式 optional 依赖把守）
 - **下载方向默认 `AlwaysAsk` 会弹框** —— 必须显式传 `AlwaysOverwrite` / `AlwaysSkip`
 - **建连接前先 `hasCredentials()` 预检** —— 否则认证失败会弹模态登录框
-- **`get_project_env` 不是模型工具** —— 它是 `opencode-idea` 的 `shell.hook("create.before")` 的数据通道，在那个插件的隐藏清单里；`project_sdk_terminal` 与本地 `terminal_read` / `terminal_interrupt` / `list_terminals` 分支已经整体删除
+- **`get_project_context` 不是模型工具** —— 它是 `opencode-idea` 探活 / shell 注入 / `remote_shell` / 部署对账的唯一读通道，在那个插件的隐藏清单里；`project_sdk_terminal` 与本地 `terminal_read` / `terminal_interrupt` / `list_terminals` 分支已经整体删除
 - **`PATH` 只含 5 个 provider 的 bin，不含 IDE 进程的 `PATH`** —— 调用方负责前置拼接；如果这里把系统 PATH 也带上，OpenCode 进程的 PATH 会被整条顶掉
 - **provider 的顺序由 `ProjectEnvProvider` 枚举决定，不能用注册顺序** —— `ProjectActivity` 的启动顺序不保证，直接遍历注册表会让 PATH 每次启动都不同
 - **env 拉取是 `/open-in-ide` 的硬条件** —— 没拉到就报 `env-unready`，自愈路径也不清 `needsRebuild`；否则会话会停在"工具有、环境是空的"中间态
-- **远程执行已整体移出本插件** —— `execute_in_remote_host` / `terminal_read` / `terminal_interrupt` / `list_terminals` / `RemoteTerminalAccess` / `terminal-io.xml` / `remote-terminal.xml` 全部删除；`opencode-idea` 的 `remote_exec` 直接 SSH，凭据由本插件的隐藏工具 `get_ssh_servers` 提供
-- **`get_ssh_servers` 只返回 SSH 配置与凭据，不含 deployment 映射** —— `Deployable.copyToCredentials()` 会把 `Credentials.getPasswordAsString()` 塞进 holder（PASSWORD → `password`，KEY_PAIR → `passphrase`），所以不需要读 PasswordSafe / Keychain；工具在 `opencode-idea` 的隐藏清单里，summary 里**绝不能出现凭据字段**
+- **远程执行已整体移出本插件** —— `execute_in_remote_host` / `terminal_read` / `terminal_interrupt` / `list_terminals` / `RemoteTerminalAccess` / `terminal-io.xml` / `remote-terminal.xml` 全部删除；`opencode-idea` 的 `remote_exec` 直接 SSH，凭据由本插件的隐藏工具 `get_project_context` 的 `servers` 字段提供
+- **`get_project_context` 的 `servers` 返回 SSH 配置与凭据；deployment 映射由 `hosts.json` 与 IDE Deployment 面板双向合并** —— `Deployable.copyToCredentials()` 会把 `Credentials.getPasswordAsString()` 塞进 holder（PASSWORD → `password`，KEY_PAIR → `passphrase`），所以不需要读 PasswordSafe / Keychain；工具在 `opencode-idea` 的隐藏清单里，summary 里**绝不能出现凭据字段**
 - **mapping 的 `deployPath` 必须拼上 `rootFolder` 再返回** —— IDE 里它是**相对路径**（`/` = 服务器根），直接当目标目录会把文件传到远端 `/`；`runIde` 沙箱实测过 `mcp-test-project` 这一条（`rootFolder=/Users/yutao/Desktop/data/test` + `deploy=/`）
 - **`deployPath` 按 POSIX 判，`localPath` 按三平台判** —— 部署机只有 Linux / macOS，`deployPath` 必须以 `/` 开头：相对路径会被 SFTP 当成 SSH 用户的家目录，文件落到 `/home/<user>/...`，启动命令却还在找原目录，表现成「部署成功、进程起不来」；`localPath` 必须相对项目根且不含 `..`。两边都**不能用 `Path.isAbsolute`** —— 它按本机语义算（Windows 上 `/srv/app` 不算绝对路径，macOS 上 `C:\app` 也不算）。分隔符只允许 `/`，`src\app` 直接报错，Windows 也一样
-- **`RemoteProcessHosts.deployments()` 抛出的配置错误必须在 SettingsEditor 里兜住** —— 它在 `resetEditorFrom()` 里被调用，一条写坏的 deployment 抛出去就是整张配置页报错、看不到根因；界面统一走 `deploymentsOf()`，把原因显示成红字提示行
-- **`list_remote_processes` 的空结果要给下一步** —— 项目里一条 Remote Process 都没有时返回「怎么建」（`.run/<app>@<env>.run.xml` + `type="RemoteProcess"`），否则调用方只能得出「这套部署规则用不上」；文案只写本插件自己的工具名，`ide_` 前缀是客户端别名，不属于这里
+- **Docker 部署的取消不可靠** —— `dispose()` / `cancelCurrentProcess()` 会把 `ComposeApplicationRuntime` 弄坏，
+  `disconnect()` + 摘 `myServerRuntimes` 会让重建连接挂死；所以 `run_docker` **不提供 force**，在跑就返回
+  `ALREADY_DEPLOYING` + `runID`
+- **部署前必须摘掉已 disposed 的 compose 运行时** —— `removeWithoutDisposing`，否则 `deploy()` 复用它直接抛
+  "parent has already been disposed"
 
 ## REFERENCES
 

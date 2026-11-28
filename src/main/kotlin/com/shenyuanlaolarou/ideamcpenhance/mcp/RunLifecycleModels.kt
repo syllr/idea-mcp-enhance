@@ -117,14 +117,14 @@ data class RunConfigurationState(
  * 为它引入一份需要小心释放的状态不划算。
  */
 internal fun rerunBlockedReason(
-    configurationName: String,
+    runConfig: String,
     transient: RunInstanceState?,
     hasPendingRunContent: Boolean,
 ): String? = when {
-    transient != null -> "\"$configurationName\" is currently ${if (transient.terminating) "stopping" else "starting"}, " +
+    transient != null -> "\"$runConfig\" is currently ${if (transient.terminating) "stopping" else "starting"}, " +
         "and the IDE disables Rerun in that state. Retry once it settles."
 
-    hasPendingRunContent -> "\"$configurationName\" is currently starting (its process is not up yet), " +
+    hasPendingRunContent -> "\"$runConfig\" is currently starting (its process is not up yet), " +
         "and the IDE disables Rerun in that state. Retry once it settles."
 
     else -> null
@@ -140,12 +140,13 @@ internal fun rerunBlockedReason(
  *
  * 刻意**不带毫秒数**：主动判断（`modalDialogBlockingUser`）时根本没有等，带上时间只会误导。
  */
-internal fun userMustActReason(configurationName: String): String =
+internal fun userMustActReason(runConfig: String): String =
     "This requires the user to act in the IDE: the IDE's UI thread is busy, most likely waiting for the user " +
         "(a modal dialog such as \"Edit Configuration\", or a settings window they opened), so it cannot start " +
-        "\"$configurationName\" for you right now. " +
+        "\"$runConfig\" for you right now. " +
         "Tell the user to finish that dialog in the IDE (fix the configuration, then press Run — or press Cancel), " +
-        "and call this tool again afterwards. Before retrying, check `list_running_configurations`: " +
+        "and call this tool again afterwards. Before retrying, check `list_running_services` / " +
+        "`list_running_jobs` (or the matching status tool): " +
         "a request that was already queued may still be delivered late."
 
 /**
@@ -154,11 +155,11 @@ internal fun userMustActReason(configurationName: String): String =
  * 没停干净就坚决不启：那正是"同一配置留两个实例"的病根，也正是平台会弹出
  * "重启需要确认"模态框的条件（在 MCP 无头路径上没人点它 → 调用挂到传输层超时）。
  */
-internal fun startBlockedReason(configurationName: String, stillRunning: Int): String? =
+internal fun startBlockedReason(runConfig: String, stillRunning: Int): String? =
     if (stillRunning <= 0) {
         null
     } else {
-        "\"$configurationName\" still has $stillRunning instance(s) alive after the stop request, " +
+        "\"$runConfig\" still has $stillRunning instance(s) alive after the stop request, " +
             "so no new process was started — that is exactly the state that would leave two instances " +
             "of the same configuration running. Stop it first, or check what is holding it."
     }
@@ -166,7 +167,7 @@ internal fun startBlockedReason(configurationName: String, stillRunning: Int): S
 /**
  * 只留活实例的投影。
  *
- * 给"只报现在什么在跑"的 `list_running_configurations` 用。切完之后返回里就不含任何"不在跑"的东西：
+ * 给"只报现在什么在跑"的 `list_running_services` / `list_running_jobs` 用。切完之后返回里就不含任何"不在跑"的东西：
  * 已结束的 Run 内容（Run 工具窗口留下的标签页）不再出现，于是 `running` 恒为 true、`exitCode` 恒为 null，
  * 而 `runningInstanceCount` 也就等价于 `instances` 的长度。
  *
@@ -176,9 +177,9 @@ internal fun startBlockedReason(configurationName: String, stillRunning: Int): S
 fun RunConfigurationState.onlyRunningInstances(): RunConfigurationState =
     copy(instances = instances.filter { it.running })
 
-/** `stop_run_configuration` 的结果。 */
+/** `stop_service` / `stop_job` 的结果。 */
 data class StopReport(
-    val configurationName: String,
+    val runConfig: String,
     /** 匹配到的实例总数（含已结束的残留标签页）。 */
     val matchedInstances: Int,
     /** 真正发起过停止请求的实例数。 */
@@ -191,9 +192,9 @@ data class StopReport(
     val warnings: List<String>,
 )
 
-/** `rerun_run_configuration` 的结果。 */
+/** `run_service` / `run_job` 的结果。 */
 data class RerunReport(
-    val configurationName: String,
+    val runConfig: String,
     /** 这次 rerun 走的是哪条路径，见 [RerunMode]。 */
     val mode: RerunMode,
     /** 重启前先停掉的实例数。 */
@@ -212,7 +213,7 @@ data class RerunReport(
      * 启动请求是否已被平台接受（拿到了 Run 会话）。
      *
      * 与 [started] 正交：server 的正常返回是 `triggered = true, started = null` ——
-     * 事情发出去了，但成功没保证，要用 `list_running_configurations` 退避查询。
+     * 事情发出去了，但成功没保证，要用 `list_running_services` / `list_running_jobs` 退避查询。
      */
     val triggered: Boolean = false,
     /**
@@ -239,6 +240,14 @@ data class RerunReport(
     val exitCode: Int? = null,
     /** job 语义下进程是否真的退出了；server 语义时为 null。 */
     val exited: Boolean? = null,
+    /**
+     * 这次启动是否产出了 Run 内容（Run 标签页 / ProcessHandler）。
+     *
+     * `false` = 部署型配置（docker-compose / dockerfile / docker-image）。平台接受请求后异步执行，
+     * 没有 Run 会话、没有进程、没有本地日志 —— 此时 [sessionId] / [fullOutputPath] / [exitCode]
+     * 都是 null，真实状态要去 IDE 的 Deploy 日志或 Docker 视图看。
+     */
+    val runContent: Boolean = true,
     /** 这条配置挂的 Before launch 步骤，每条带最近一次运行；没有步骤时为空。 */
     val beforeRunTasks: List<RunningBeforeLaunchStep> = emptyList(),
 )
@@ -278,7 +287,7 @@ enum class TransitionPhase(val jsonValue: String) {
      *
      * 与 [STARTED] / [START_FAILED] 的区别是"**不知道**"：提交后立刻返回，
      * 进程可能还在 before-launch（构建 / 另一个配置）阶段，也可能刚起来。
-     * 真实状态要用 `list_running_configurations` 查。
+     * 真实状态要用 `list_running_services` / `list_running_jobs` 查。
      */
     START_SUBMITTED("START_SUBMITTED"),
 
@@ -416,7 +425,7 @@ data class RunningBeforeLaunchStep(
  * 列表工具的一条：配置本身 + 它与 Before launch 的关系（两个方向）。
  *
  * 为什么列表要带这些：Before launch 跑的是**独立 Run 会话**，构建通常几秒就结束，
- * 之后 `list_running_configurations` 里只剩父配置。agent 只能看到「什么都没在跑」，
+ * 之后 `list_running_services` / `list_running_jobs` 里只剩父配置。agent 只能看到「什么都没在跑」，
  * 很容易得出「构建没执行」的错误结论。这里把关系直接摆出来，不要求 agent 先去读别处。
  */
 internal data class RunningConfiguration(
@@ -467,7 +476,7 @@ internal data class RunningConfiguration(
 }
 
 internal fun StopReport.toJson(): JsonObject = buildJsonObject {
-    put("configurationName", configurationName)
+    put("runConfig", runConfig)
     put("matchedInstances", matchedInstances)
     put("requestedStops", requestedStops)
     put("forcedKills", forcedKills)
@@ -492,7 +501,7 @@ internal fun RunTransitionStep.toJson(): JsonObject = buildJsonObject {
 }
 
 internal fun RerunReport.toJson(): JsonObject = buildJsonObject {
-    put("configurationName", configurationName)
+    put("runConfig", runConfig)
     put("mode", mode.jsonValue)
     put("triggered", triggered)
     put("started", started)
@@ -501,6 +510,7 @@ internal fun RerunReport.toJson(): JsonObject = buildJsonObject {
     put("runningAfter", runningAfter)
     put("sessionId", sessionId)
     put("runKind", runKind.id)
+    put("runContent", runContent)
     put("exited", exited)
     put("exitCode", exitCode)
     putJsonArray("beforeRunTasks") {
@@ -528,7 +538,7 @@ internal fun RerunReport.toJson(): JsonObject = buildJsonObject {
 }
 
 internal fun UnknownConfigurationReport.toJson(): JsonObject = buildJsonObject {
-    put("configurationName", requestedName)
+    put("runConfig", requestedName)
     putJsonArray("availableNames") {
         for (name in availableNames) {
             add(JsonPrimitive(name))

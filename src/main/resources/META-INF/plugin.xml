@@ -15,16 +15,14 @@
         <ul>
             <li><b>Copy as Prompt</b> - copy the selected code with its file path and line range, ready to paste into any chat.</li>
             <li><b>Copy Diagnostics as Prompt</b> - copy the current file's errors and warnings as one clean list.</li>
-            <li><b>Run Lifecycle MCP tools</b> - <code>list_running_configurations</code>,
-                <code>stop_run_configuration</code>, <code>rerun_run_configuration</code> and
-                <code>inspect_run_configuration</code>, driving the IDE's own process handlers:
-                no port guessing, no command-line matching, no changes to your start scripts.</li>
-            <li><b>Remote Process MCP tools</b> - <code>deploy_remote_process</code> and
-                <code>list_remote_processes</code> drive the IDE's Remote Process configurations and
-                report the real state on the remote host.</li>
-            <li><b>Project environment for native shells</b> - exposes <code>get_project_env</code> so an MCP client can
-                prepend the project's JDK / Node / Go / Maven / Python paths to its own shell instead of
-                opening a separate IDE terminal.</li>
+            <li><b>Run Lifecycle MCP tools</b> - <code>list_run_configurations</code>,
+                <code>run_service</code> / <code>run_job</code> / <code>run_docker</code>,
+                <code>stop_service</code> / <code>stop_job</code> / <code>restart_service</code> and
+                <code>inspect_run_configuration</code>, driving the IDE's own process handlers and
+                Docker deployments: no port guessing, no command-line matching, no changes to your start scripts.</li>
+            <li><b>Project context for MCP clients</b> - exposes <code>get_project_context</code> with the project's
+                JDK / Node / Go / Maven / Python paths, SSH configurations and deployment mappings, so an
+                MCP client can drive shells, remote commands and transfers from one snapshot.</li>
         </ul>
         <p>Requires IntelliJ IDEA 2026.3 with the bundled MCP Server plugin enabled.</p>
     ]]></description>
@@ -82,14 +80,6 @@
     </actions>
 
     <extensions defaultExtensionNs="com.intellij">
-        <!--
-          Remote Process：在 SSH 配置对应的机器上启动 / 停止后台进程。
-          放在主 plugin.xml 而不是 deployment.xml：实测放在 optional 的 config-file 里时，
-          RunManager 认不出这个 type（`typeKnown=false`），配置被标成 "cannot be loaded"。
-        -->
-        <configurationType
-                implementation="com.shenyuanlaolarou.ideamcpenhance.mcp.RemoteProcessConfigurationType"/>
-
         <!--
           把内置 JetBrains AI 的「Agent Sessions」（air.threads）默认停靠到右栏。
 

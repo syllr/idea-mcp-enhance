@@ -2,6 +2,8 @@ package com.shenyuanlaolarou.ideamcpenhance.mcp
 
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -12,10 +14,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 两个 Deployment 工具的契约测试：描述符形状、凭据字段、sync 结果字段。
+ * Deployment 的契约测试：描述符形状、凭据字段、映射 JSON。
  *
- * 刻意**不测**的部分：`DeploymentAccess` 里对 `SshConfigManager` / `com.jetbrains.plugins.webDeployment`
- * 的调用。那部分要有真的 SSH 配置和 Deployment 面板，只能 `./gradlew runIde` 手工验证。
+ * 刻意**不测**的部分：`DeploymentContextLoader` / `DeploymentAccess` 对
+ * `com.jetbrains.plugins.webDeployment` 的调用。那部分要有真的 SSH 配置和 Deployment 面板，
+ * 只能 `./gradlew runIde` 手工验证。
  */
 class DeploymentSchemaTest {
 
@@ -34,25 +37,37 @@ class DeploymentSchemaTest {
         privateKeyPath = privateKeyPath,
     )
 
-    @Test
-    fun `get_ssh_servers 的入参与输出 schema 对齐`() {
-        val descriptor = getSshServersDescriptor
-        assertEquals("get_ssh_servers", descriptor.name)
-        assertEquals("Deployment", descriptor.category.shortName)
-        assertEquals(setOf("projectPath"), descriptor.inputSchema.propertiesSchema.keys)
-        assertEquals(setOf("servers"), descriptor.outputSchema!!.requiredProperties)
-        assertTrue(descriptor.annotations!!.readOnlyHint == true)
-    }
+    private fun deployment(name: String = "workaide-agent-server") = ContextDeployment(
+        name = name,
+        server = "ubuntu",
+        localPath = "apps/agent-server",
+        deployPath = "/workspace/workaide-deploy/apps/agent-server",
+        exclude = listOf("node_modules"),
+    )
 
     @Test
-    fun `每个凭据字段都在输出 schema 里`() {
-        val required = getSshServersDescriptor.outputSchema!!
+    fun `get_project_context 的 servers 与凭据字段对齐`() {
+        val required = getProjectContextDescriptor.outputSchema!!
             .propertiesSchema["servers"]!!.jsonObject["items"]!!.jsonObject
             .let { it["required"]!!.jsonArray.map { id -> id.jsonPrimitive.content }.toSet() }
         val produced = DeploymentCredentialsReport(servers = listOf(credentials())).toJson()
             .let { it["servers"]!!.jsonArray.first().jsonObject.keys }
 
         assertEquals(produced, required)
+    }
+
+    @Test
+    fun `deployment 的 JSON 与 schema 对齐`() {
+        val required = getProjectContextDescriptor.outputSchema!!
+            .propertiesSchema["deployments"]!!.jsonObject["items"]!!.jsonObject
+            .let { it["required"]!!.jsonArray.map { id -> id.jsonPrimitive.content }.toSet() }
+        val produced = deployment().toJson()
+
+        assertEquals(setOf("name", "server", "localPath", "deployPath", "exclude"), required)
+        assertEquals(required, produced.keys)
+        assertEquals("node_modules", produced["exclude"]!!.jsonArray.first().jsonPrimitive.content)
+        // outsideProject 只在超出项目根时出现，不属于必填字段。
+        assertEquals(null, produced["outsideProject"])
     }
 
     @Test
@@ -77,6 +92,34 @@ class DeploymentSchemaTest {
         assertFalse(descriptor.annotations!!.readOnlyHint == true)
         // 只增/改不删：destructive 必须是 false，否则客户端会把它当成破坏性操作。
         assertFalse(descriptor.annotations!!.destructiveHint == true)
+    }
+
+    @Test
+    fun `上传下载同步等待，报告带最终状态`() {
+        assertEquals("upload_deployment", uploadDeploymentDescriptor.name)
+        assertEquals("download_deployment", downloadDeploymentDescriptor.name)
+        // force 可选：默认先等已在跑的那条传完，force=true 则是取消旧的、起新的。
+        assertEquals(
+            setOf("projectPath", "deployment", "force"),
+            uploadDeploymentDescriptor.inputSchema.propertiesSchema.keys,
+        )
+        assertEquals(
+            setOf("triggered", "state", "deployment"),
+            uploadDeploymentDescriptor.outputSchema!!.requiredProperties,
+        )
+        val report = TransferReport(
+            triggered = true,
+            state = TransferState.DONE,
+            deployment = "d",
+            server = "s",
+            localPath = "apps/d",
+            deployPath = "/srv/d",
+            files = 12,
+        ).toJson()
+        assertEquals("DONE", report["state"]!!.jsonPrimitive.content)
+        assertEquals(true, report["triggered"]!!.jsonPrimitive.boolean)
+        assertEquals("d", report["deployment"]!!.jsonPrimitive.content)
+        assertEquals(12, report["files"]!!.jsonPrimitive.int)
     }
 
     @Test

@@ -11,7 +11,7 @@ import kotlin.coroutines.coroutineContext
 /**
  * 不依赖任何产品插件的 MCP 工具骨架：异常兜底、参数错误、项目解析。
  *
- * 放在 `mcpserver.xml` 这一层的 config-file 里用（例如 `get_project_env`）——
+ * 放在 `mcpserver.xml` 这一层的 config-file 里用（例如 `get_project_context`）——
  * 它不能引用 Terminal / remote-run / webDeployment 的任何类型。
  */
 internal abstract class BaseMcpTool : McpTool {

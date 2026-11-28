@@ -15,6 +15,79 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Deployment sync now writes immediately through `SaveAndSyncHandler`, so `webServers.xml` /
+  `deployment.xml` no longer wait for IDE shutdown.
+- Migration to another SSH server works and duplicate same-name entries are cleaned up.
+- Upload / download fail loudly on a missing root, a file target, or a target outside `rootFolder`.
+- Windows exit codes are honest for missing commands / failed cmdlets; object output is formatted.
+- Exclude paths reject empty / absolute / `..` / wildcard entries; ordering no longer triggers updates.
+- Run tool polish: no stale service instances, before-launch failures name the task and exit code,
+  `run_docker` honours `canRun` and strips ANSI.
+- `docker_status` documents its Compose-only scope.
+- `run_docker` now returns the tail of the deployment output on failure (last 40 lines / 4 KB),
+  instead of only an exit code.
+- `run_docker` now returns `composeServices` on success: per-service status and raw container state
+  (`Exited (0)` and friends), so one-shot tasks like `provision` need no follow-up `docker ps`.
+
+
+
+### Changed
+
+- **Run tools split by execution shape**: `list_run_configurations` / `run_service` / `run_job` /
+  `run_docker` / `restart_service` / `stop_service` / `stop_job` / `service_status` / `job_status` /
+  `docker_deployment_status` / `list_running_services` / `list_running_jobs` /
+  `list_docker_deployments` replace `rerun_run_configuration` / `stop_run_configuration` /
+  `list_running_configurations`. `run_service` / `run_job` report `ALREADY_RUNNING` instead of killing
+  a live instance; only `restart_service` stops one on purpose.
+- **Long-running work continues through a `runID`**: `run_job` / `run_docker` wait at most 15s, then
+  return `RUNNING` / `DEPLOYING` plus a `runID`. The caller calls the same tool again immediately with
+  that `runID`; the plugin backs off on the server side (2s → 4s → 8s) and returns as soon as the run
+  reaches a terminal state. A `runID` whose result was already returned is refused; runs are kept for
+  5 minutes. Long builds and deployments no longer hit the MCP request limit, and no caller has to
+  sleep or poll by itself.
+- **Docker deployments go through the Docker backend model**
+  (`DockerServerRuntimesManager` → `DockerRuntimesManager.deploy(...)`), not the remoteServers
+  deployment records (which live in the frontend in Air's split mode). A deployment already in flight
+  returns `ALREADY_DEPLOYING` together with its `runID`.
+- **Docker project status gains `PARTIAL`**: a project with running services that are not all
+  UP/HEALTHY (for example a deliberately stopped provisioning service) is no longer reported as
+  `NOT_DEPLOYED`.
+- **Docker granularity is explicit**: `run_docker` / `docker_deployment_status` return
+  `deploymentSource` (`compose` / `dockerfile` / `image`) and `deploymentServices` (empty = every
+  service). One `docker-deploy` configuration is `(server, source, optional service subset)`.
+- **Docker deployments reuse the connection**: `RemoteServer` instances are cached per
+  `(project, server name)` and an existing server runtime is reused. Docker-over-SSH has a single SSH
+  connection and sshd defaults to `MaxSessions 10`; exhausting the channels makes sshj drop the
+  connection, so reconnecting is not a fix — reuse is.
+- **`run_docker` can deploy a service subset per call**: `services: ["web", "sleeper"]` deploys only
+  those services. The override applies to a **copy** of the deployment configuration and is never
+  written back; it does not create or persist a run configuration. `[]` means all services, omitting
+  it keeps the configuration's own selection.
+- **`force` exists only where cancellation is reliable**: `run_service` / `run_job` support
+  `force: true`; `run_docker` does not — `dispose()` / `cancelCurrentProcess()` corrupt the Docker
+  plugin's `ComposeApplicationRuntime`, and reconnecting hangs, so there is no reliable public cancel.
+- **New Docker tools**: `list_compose_projects` and `list_docker_deployments`.
+
+### Removed
+
+- **The Remote Process configuration type is gone**: its `configurationType`, start/find/sync/SSH
+  implementation, the `deploy_remote_process` / `list_remote_processes` MCP tools, tests and docs.
+  Remote deployments go through Docker Compose / Dockerfile / Docker Image.
+
+### Fixed
+
+- **NPE when triggering a `docker-deploy`**: `ProgramRunner.Callback.processStarted` accepts a null
+  `descriptor` now (`DeployToServerState.execute` returns null by design), so a deployment that was
+  already triggered is no longer reported as a start failure.
+
+## [0.1.17] - 2026-11-24
+
+### Changed
+
+- **Windows deployment targets now spell `deployPath` as `/C:/app`**: the remote path must still start with `/` — IDEA deployment goes through commons-vfs2, which only treats a leading `/` as absolute, so a bare drive letter (`C:/app`) is resolved relative to the home directory. Tool schemas, error messages and code comments now say so instead of calling the path “POSIX absolute”. `localPath` is unchanged: it stays project-relative with `/` and is resolved to a host path by the plugin, independent of the host OS.
+
 ## [0.1.16] - 2026-11-23
 
 ### Added

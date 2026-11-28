@@ -1,13 +1,12 @@
 # IDE MCP Enhance
 
-把 IDE 里的信息变成 prompt 文本，并给 JetBrains 内置的 MCP Server 补上 Run Configuration 生命周期、远端进程部署与项目环境变量这些能力。
+把 IDE 里的信息变成 prompt 文本，并给 JetBrains 内置的 MCP Server 补上 Run Configuration 生命周期、Docker 部署与项目环境变量这些能力。
 
 | 能力                           | 入口                | 作用                                                                              |
 | ------------------------------ | ------------------- | --------------------------------------------------------------------------------- |
 | **Copy as Prompt**             | 编辑器右键          | 把选中的代码带上文件路径与行号复制到剪贴板                                        |
 | **Copy Diagnostics as Prompt** | 编辑器右键          | 把当前文件的编译错误 / 警告整理成清单复制到剪贴板                                 |
-| **Run Lifecycle MCP 工具**     | MCP（Open Code 等） | 列出 / 查询 / 停止 / 重启 Run Configuration——补齐内置 MCP Server 缺的那部分能力   |
-| **Remote Process MCP 工具**    | MCP（Open Code 等） | 部署并查看远端进程（`deploy_remote_process` / `list_remote_processes`）           |
+| **Run Lifecycle MCP 工具**     | MCP（Open Code 等） | 按 service / job / docker 三种形态运行、停止、查询 Run Configuration               |
 | **数据通道**                   | opencode-idea 插件  | 提供 SSH 凭据、部署同步、项目 SDK 环境变量，不进入模型可见的工具表                |
 
 ## 为什么不只是 Copy as Prompt
@@ -33,24 +32,74 @@ JetBrains 2026.3 内置的 MCP Server（`com.intellij.mcpServer`）已经提供�
 
 | 工具                          | 类型   | 作用                                                                                                                                                                                                                                             |
 | ----------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `list_running_configurations` | 只读   | 只列**正在跑**的配置及其**活实例**（实例数、PID、executionId、是否正在终止）；没有在跑的就返回空                                                                                                                                                 |
-| `stop_run_configuration`      | 破坏性 | 停掉该配置的**所有**实例（修掉"起两个实例"的老问题），可等待其真正退出                                                                                                                                                                           |
-| `rerun_run_configuration`     | 破坏性 | 等价于 IDE 的 Rerun 按钮：**在跑就重启，没在跑就启动**；同步等到新进程真的起来，并回传启动日志、会话标识与状态流转。job 类配置（构建 / 测试，跑完就退）会继续等到进程退出并返回 `exitCode`；server 类一启动就返回。参数只有配置名 —— 要改参数就改配置本身 |
-| `inspect_run_configuration`   | 只读   | 查看一条配置的全貌：options / attributes / envs / `beforeRunTasks` / 活实例 / 历史运行 / 可运行性 / 原始 XML                                                                                                                                    |
-| `deploy_remote_process`       | 破坏性 | 触发一次 Remote Process 部署（差量同步 + Before launch + 远端拉起），**触发即返回**；这个会话的 Stop 只关日志、不杀远端进程                                                                                                                      |
-| `list_remote_processes`       | 只读   | 列出项目里的 Remote Process 配置及远端的真实状态（`ps` / `docker ps`），包括没在跑的                                                                                                                                                             |
+| `list_run_configurations`                                     | 只读   | 列出所有配置及执行形态：`service` / `job` / `docker`                                                                                                                                                                                            |
+| `inspect_run_configuration`                                   | 只读   | 查看一条配置的全貌：options / envs / before-launch / 活实例 / 历史运行 / 可运行性 / 原始 XML                                                                                                                                                     |
+| `run_service`                                                 | 非破坏 | 确保 service 在跑；已在跑返回 `ALREADY_RUNNING`，**不杀进程**。`force: true` 会先停再起（等价 `restart_service`）                                                                                                                                                       |
+| `run_job`                                                     | 破坏性 | 跑 job，最多等 15s：退出就返回 `exitCode` 与输出，还在跑就返回 `RUNNING` + `runID`；带同一个 `runID` 再调即续等（插件按 500ms → 1s → 2s → 4s → 8s 退避）。同配置在跑时返回 `ALREADY_RUNNING`；`force: true` 会停掉再重跑 |
+| `run_docker`                                                  | 破坏性 | 触发 `docker-deploy`，最多等 15s：到终态返回 `DEPLOYED` / `FAILED`，还在跑就返回 `DEPLOYING` + `runID`，带同一个 `runID` 再调即续等（插件按 500ms → 1s → 2s → 4s → 8s 退避）。`build` 默认 false = `--no-build`（只重启已有镜像）；代码发布传 `build: true`，由 IDE 同步 compose 构建上下文并构建有 `build:` 段的服务（含选中服务的 `depends_on` 依赖）。走 Docker 后端模型（`DockerServerRuntimesManager` → `DockerRuntimesManager`）；**docker-deploy 没有可靠的取消入口，所以不支持 `force`**，在跑的部署返回 `ALREADY_DEPLOYING` + 它的 `runID` |
+| `restart_service`                                             | 破坏性 | 停旧 + 起新，唯一会主动杀 service 的入口                                                                                                                                                                                                          |
+| `stop_service` / `stop_job`                                   | 破坏性 | 停 service 的所有实例 / 停正在跑的 job                                                                                                                                                                                                            |
+| `service_status` / `job_status` / `docker_status`  | 只读   | 单条配置的运行态、最近一次 run、或 Docker 部署状态                                                                                                                                                                                                |
+| `list_running_services` / `list_running_jobs`                 | 只读   | 正在跑的 service / job，带 pid、状态、日志路径                                                                                                                                                                                                    |
+| `list_compose_projects` / `list_docker_configs`           | 只读   | Docker 后端模型里的 compose 项目、服务与容器状态（`run_docker` / docker 状态工具需要 Docker 插件）                                                                                                                                                  |
+
+### Docker 的粒度
+
+`docker-deploy` 的部署粒度由两部分决定：
+
+1. **源**：Dockerfile / Docker Image / Compose 文件；
+2. **compose 源上的服务子集**（`DockerDeploymentConfiguration.services`）：
+   - 空 → 整个项目的所有服务（compose 文件头部行号旁的 ▶ 产生的就是这个）；
+   - 非空 → 只部署这些服务（每个服务行号旁的 ▶ 会生成 `services = [该服务]` 的配置）。
+
+运行时模型从粗到细：`DockerDeferredRuntime`（部署中）→ `ComposeApplicationRuntime`（项目）→
+`ComposeServiceRuntime`（服务）→ 容器；另有 image / container / volume / network 运行时。
+
+对应到工具：
+
+- `run_docker` 部署的是**这条配置声明的粒度**，也可以用 `services: ["web","sleeper"]` 只部署本次要的几个服务（在配置副本上生效，**不会新建或持久化 run configuration**）；返回里的 `source` / `services` 会说明实际粒度；
+- `docker_status` 按配置报告同样带这两个字段；
+- `list_compose_projects` 看的是**运行时**侧的项目与服务状态，不区分配置粒度。
+
+只部署一个服务：在编辑器里点该服务行号旁的 ▶ 生成配置；已有配置可用 `inspect_run_configuration` 看它的 `services`。
+
+### Docker-over-SSH 的连接复用
+
+Docker 的 SSH 集成只有一条连接，IDE 在它上面按需开 channel（每条 `docker compose` 命令、每个服务的
+日志视图各一个），而 sshd 默认 `MaxSessions 10`。channel 用满时 sshd 会拒绝新 channel：
+
+```
+sshd-session[...]: error: no more sessions
+```
+
+接着 sshj 的 channel id 记账错位，整条连接被断开：
+
+```
+sshd-session[...]: channel_by_id: 6: bad id: channel free
+sshd-session[...]: Disconnecting ... server_input_channel_req: unknown channel 6
+```
+
+正在跑的部署 job 不会因此结束，配置会一直被单飞挡住。所以部署路径只做**复用**，不做重连：
+
+- `RemoteServer` 实例按 `(项目, server 名)` 缓存；
+- 已经有 `server runtime` 就直接用（`getServerRuntime`），不再 `getOrCreateConnection` 建新连接；
+- 每次部署前后不会去 disconnect / reconnect。
+
+如果长会话里仍然遇到 `no more sessions`，把远端 sshd 的 `MaxSessions` 调大（例如 100）即可。
 
 ### 隐藏的数据通道（不进模型工具表）
 
 由 `opencode-idea` 直接调用，用来给本地 shell / 远端执行 / 部署同步提供数据：
 
-| 工具               | 调用方                       | 作用                                                              |
-| ------------------ | ---------------------------- | ----------------------------------------------------------------- |
-| `get_ssh_servers`  | `remote_exec`                | 返回 IDE 的 SSH 配置与凭据                                        |
-| `sync_deployments` | 部署同步                     | 按 `hosts.json` 创建 / 更新 IDE 的 Deployment 条目                |
-| `get_project_env`  | `shell.hook("create.before")` | 返回项目 SDK / runtime 拼出的 `PATH` 与变量                       |
+| 工具                  | 调用方                                        | 作用                                                                                              |
+| --------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `get_project_context` | 探活 / shell 注入 / `remote_shell` / 部署对账  | 项目路径、SDK 环境、SSH 配置与凭据、Deployment 映射、配置问题（每次全量，无状态） |
+| `sync_deployments`    | 部署同步                                      | 按 `hosts.json` 创建 / 更新 IDE 的 Deployment 条目                                                |
+| `upload_deployment`   | `remote_upload`                               | 上传到 deployment 并等到传完；同一 deployment 单飞，`force: true` 取消旧的并替换                     |
+| `download_deployment` | `remote_download`                             | 从 deployment 下载并等到传完；单飞 / `force` 规则相同                                             |
 
-> `get_ssh_servers` / `sync_deployments` 需要 IDE 的 FTP/SFTP/WebDAV 支持（**仅 Ultimate**）。缺失时其余工具照常工作。
+> Deployment 相关工具需要 IDE 的 FTP/SFTP/WebDAV 支持（**仅 Ultimate**）。缺失时 `get_project_context`
+> 的其余字段照常返回，`deployments` 为空并带一条 `deployment_plugin_missing`。
 
 MCP 客户端配置（与 IDE 官方文档一致）：
 
@@ -68,7 +117,7 @@ MCP 客户端配置（与 IDE 官方文档一致）：
 
 设计约束：
 
-- **语言无关** —— 走 IDE 的 `ProcessHandler`，不依赖命令行模式匹配，也不依赖应用监听某个固定端口
+- **语言无关** —— 走 IDE 的 `ProcessHandler`；任何语言、任意端口都适用
 - **不改项目** —— 用户的 `package.json` / `pom.xml` / 启动命令一个字都不用动
 - **显式** —— 不做任何隐藏操作；`stop` / `rerun` 都是用户或 agent 明确调用才执行
 
@@ -113,7 +162,7 @@ diagnostics:
 
 ## 配置
 
-**没有自己的配置文件。** 插件不读取环境变量；`Remote Process` 会读项目里的
+**没有自己的配置文件。** 插件不读取环境变量；远端相关能力会读项目里的
 `.opencode/remote-shell/hosts.json` 与 `.run/*.run.xml`（通过 IDE 的 run configuration 机制），
 `sync_deployments` 会改写 IDE 的 Deployment 配置。MCP 工具的开关跟随 IDE 内置 MCP Server 的设置。
 
@@ -129,12 +178,12 @@ diagnostics:
 - 确认 IDE 是 2026.3（本插件 `sinceBuild=263`，因为要编译内置 MCP Server 的 API）
 - 确认内置的 **MCP Server** 插件已安装并启用
 - 打开 MCP Server 的工具面板，确认没有在 Allowed tools 里把它们过滤掉
-- `get_ssh_servers` / `sync_deployments` / `get_project_env` 是隐藏的数据通道，本来就不会出现在模型工具表里
-- Deployment 两个工具需要 Ultimate 的 FTP/SFTP 支持
+- `get_project_context` / `sync_deployments` / `upload_deployment` / `download_deployment` 是隐藏的数据通道，本来就不会出现在模型工具表里
+- Deployment 相关工具需要 Ultimate 的 FTP/SFTP 支持
 
-**问题：`stop_run_configuration` 报"找不到运行中的实例"**
+**问题：`stop_service` / `stop_job` 报"找不到运行中的实例"**
 
-- 该配置确实没在跑。`rerun_run_configuration` 在这种情况下会直接启动它（这正是 Rerun 的语义）
+- 该配置确实没在跑。要启动就用对应的 `run_service` / `run_job`，它们不会替你去停别的实例
 
 **问题：诊断只列出了部分问题 / 少了几条**
 

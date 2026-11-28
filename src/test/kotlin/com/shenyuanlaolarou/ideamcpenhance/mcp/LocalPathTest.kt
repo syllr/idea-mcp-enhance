@@ -49,12 +49,16 @@ class LocalPathTest {
     }
 
     @Test
-    fun `远端 deployPath 必须是 POSIX 绝对路径`() {
+    fun `远端 deployPath 必须以斜杠开头，Windows 盘符写在前导斜杠之后`() {
         assertThrows(DeploymentConfigException::class.java) {
             requireAbsoluteDeployPath("app", "srv/app")
         }
+        // 反斜杠与裸盘符都不接受：Windows 部署机要写成 /C:/app。
         assertThrows(DeploymentConfigException::class.java) {
             requireAbsoluteDeployPath("app", "C:\\srv\\app")
+        }
+        assertThrows(DeploymentConfigException::class.java) {
+            requireAbsoluteDeployPath("app", "C:/srv/app")
         }
         assertThrows(DeploymentConfigException::class.java) {
             requireAbsoluteDeployPath("app", "/srv\\app")
@@ -64,6 +68,7 @@ class LocalPathTest {
         }
         requireAbsoluteDeployPath("app", "/srv/app")
         requireAbsoluteDeployPath("app", "  /srv/app  ")
+        requireAbsoluteDeployPath("app", "/C:/app")
         assertThrows(DeploymentConfigException::class.java) {
             requireAbsoluteDeployPath("app", "/")
         }

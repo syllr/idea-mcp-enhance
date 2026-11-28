@@ -14,7 +14,7 @@
 |-----------------------------------|---------------------|--------------------------------------------|
 | 复制 prompt                       | 编辑器右键菜单      | 系统剪贴板（`location:` 信封 + 内容）      |
 | Run Lifecycle / inspect MCP 工具  | MCP（Open Code 等） | MCP `CallToolResult`（文本 + 结构化 JSON） |
-| Remote Process / Deployment 工具  | MCP（Open Code 等） | `CallToolResult`；Deployment 条目          |
+| Docker 部署 / 运行态工具           | MCP（Open Code 等） | `CallToolResult`；Docker 模型里的项目与服务状态 |
 | 数据通道（SSH / 项目环境）        | opencode-idea       | 结构化 JSON，不进模型可见工具表            |
 
 **明确的非目标**（不要"顺手加回来"）：
@@ -31,10 +31,10 @@ prompt:  IDE 数据 → prompt/actions（取数）→ prompt/format（纯函数�
 mcp:     JsonObject 入参 → ToolsProvider（编排）→ RunConfigAccess（平台）
          → RunLifecycleModels（纯函数出 JSON）→ McpToolCallResult
 
-remote:  RemoteProcessToolsProvider → RemoteProcessSync / RemoteSshClient（SSH）
-         → 远端进程状态 / 启动结果
+docker:  DockerToolsProvider → DockerServerRuntimesManager → DockerRuntimesManager
+         → 部署终态 / compose 项目与服务状态
 
-env:     opencode-idea → get_project_env → TerminalEnv（5 个 provider）
+env:     opencode-idea → get_project_context.env → TerminalEnv（5 个 provider）
          → { PATH, variables } → shell 前置注入
 ```
 
@@ -152,26 +152,23 @@ diagnostics:
 
 ### 3.2 工具清单 (HARD CONTRACT)
 
-| 领域   | 工具名                                                                           | 只读 | 破坏性 | 幂等 |
-|--------|----------------------------------------------------------------------------------|------|--------|------|
-| 运行态 | `list_running_configurations`                                                    | ✓   | ✗     | ✓   |
-| 运行态 | `stop_run_configuration`                                                         | ✗   | ✓     | ✓   |
-| 运行态 | `rerun_run_configuration`                                                        | ✗   | ✓     | ✗   |
-| 定义态 | `inspect_run_configuration`                                                      | ✓   | ✗     | ✓   |
+| 领域   | 工具名                                                                 | 只读 | 破坏性 | 幂等 |
+|--------|------------------------------------------------------------------------|------|--------|------|
+| 定义态 | `list_run_configurations`                                              | ✓   | ✗     | ✓   |
+| 定义态 | `inspect_run_configuration`                                            | ✓   | ✗     | ✓   |
+| service| `run_service` / `restart_service` / `stop_service` / `service_status`  | 见下 | 见下  | 见下 |
+| service| `list_running_services`                                                | ✓   | ✗     | ✓   |
+| job    | `run_job` / `stop_job` / `job_status` / `list_running_jobs`            | 见下 | 见下  | 见下 |
+| docker | `run_docker` / `docker_deployment_status`                              | 见下 | 见下  | 见下 |
+| docker | `list_compose_projects` / `list_docker_deployments`                    | ✓   | ✗     | ✓   |
 
-每个工具 MUST：
+`run_service` / `run_job` / `run_docker` 非只读、破坏性；`stop_*` / `restart_service` 破坏性且幂等；
+`*_status` 只读；`list_running_*` 只读。每个工具 MUST 有非空 `description` 说明它为什么存在、
+非空 schema（每个属性带 `type` 与 `description`）、合法的 snake_case 名，并归属同一个 `McpToolCategory`。
 
-- 有非空 `description`，且 **说明它为什么存在**（内置 MCP Server 缺哪块能力），而不只是罗列参数
-- 有非空输入 schema，每个属性带 `type` 与 `description`
-- 归属同一个 `McpToolCategory`
-- 名字是合法 snake_case
-
-> 职责切分的取舍：内置的 `get_run_configurations` 已经回答"有哪些配置"（静态），
-> 所以本插件 **不新增** `list_run_configurations`。运行态三个工具负责"现在到底什么在跑"与
-> "停 / 重启"；定义态当前只有 `inspect_run_configuration`，负责"这个配置是什么、历史日志在哪"。
->
-> **本插件不提供 `.run/` 的写入口**：配置的新增 / 修改 / 删除回 IDE 界面，可重复的流程走 job skill
-> （`idea-run-config-manager` / `run-job-manager`）。工具本身只读，见 `DESIGN.md` §7.1。
+> 内置的 `get_run_configurations` 被 `list_run_configurations` 取代（多 `kind` 过滤，返回本插件统一的形状）；
+> 内置的 `execute_run_configuration` 被三类 run 工具取代（它对 service 等退出、对 docker 没有 Run 内容）。
+> opencode-idea 负责把这两个内置工具从模型工具表里隐藏。
 
 ### 3.3 定位配置名的规则 (HARD CONTRACT)
 
@@ -180,312 +177,36 @@ diagnostics:
 - 仍失败时 MUST 返回 `isError = true`，并在 `structuredContent.availableNames` 里给出全部非模板配置名（排序后）
 - MUST NOT 静默创建一个同名配置
 
-### 3.4 `list_running_configurations`
+### 3.4 runID 协议（`run_job` / `run_docker` 共用，HARD CONTRACT）
 
-入参：
+- 第一次调用 MUST 最多等 **15s**；没到终态 MUST 返回 `RUNNING`（job）/ `DEPLOYING`（docker）+ `runID`，
+  并在文本里要求调用方**立刻再调同一个工具**并带上该 `runID`
+- 续等 MUST 由**插件侧**退避：第 1 次 2s、第 2 次 4s、之后每次 8s（上限 8s）；调用方 MUST NOT sleep
+- 终态一旦返回，该 `runID` MUST 标记为已上报；再传同一个 `runID` MUST 明确拒绝，而不是重复回放结果
+- 已上报 / 已结束的 run MUST 保留 5 分钟（供迟到的续查取结果），之后淘汰
+- `run_docker` 的续等 MUST 复用同一个部署对象（`DockerDeferredRuntime`），MUST NOT 重跑部署
 
-| 参数          | 类型   | 必填 | 默认 |
-|---------------|--------|------|------|
-| `projectPath` | string | 否   | —    |
+### 3.5 三类 run 的等待语义 (HARD CONTRACT)
 
-**只要 `projectPath`**，没有模板开关、也没有"是否只看在跑的"开关。理由：
+| 工具 | 第一次等待 | 终态判定 |
+|------|-----------|----------|
+| `run_service` | 只等「启动被触发」 | `STARTED` / `TRIGGERED`；进程起没起用 `service_status` 查 |
+| `run_job` | 最多 15s 等退出 | `exitCode` / `RUNNING` + `runID` |
+| `run_docker` | 最多 15s 等部署终态 | `DEPLOYED` / `FAILED` / `DEPLOYING` + `runID` |
 
-- 模板不是实例、 **永远不会在跑**，所以"只返回在跑的"天然把它排除，再加开关是多余的
-- 工具名就叫 running，那就不该存在"返回全部配置"这种模式；想知道"有哪些配置"用内置的 `get_run_configurations`
+- `run_service` MUST NOT 等待进程退出（常驻进程永不退出）
+- `run_job` MUST NOT 把「还在跑」报成失败；`RUNNING` + `runID` 是正常结果
+- `run_docker` MUST NOT 依赖 remoteServers 的部署记录（Air split 下它在 frontend）；MUST 走 Docker 后端模型
 
-行为：
+### 3.6 单飞 / force / services 覆盖 (HARD CONTRACT)
 
-- MUST 只返回 **至少有一个活实例**的配置；没有在跑的配置 MUST 完全不出现
-- 每个配置的 `instances[]` MUST 只含 **活实例**（已结束的 Run 内容——Run 工具窗口留下的标签页——MUST 被剔除）
-- 每个实例 MUST 含 `executionId` / `state` / `pid` / `logFile`
-- `state` MUST 是 `running` / `terminating` / `starting` 之一（由 `running` / `terminating` / `startNotified` 合并得出）
-- `logFile` 可空：采不到日志时 MUST 输出 `null`（保留键），MUST NOT 省略
-- **MUST NOT 输出任何派生计数**（`runningCount` / `runningInstanceCount` 一律不给）——
-  配置数就是 `configurations` 的长度，实例数就是 `instances` 的长度
-- MUST 按 `RunManager.allSettings` 的顺序输出（保证可复现）；筛选 MUST 是纯过滤（`onlyRunningInstances()`），MUST NOT 重排
-- 文本摘要 MUST 在"什么都没在跑"时直说（例如 `Nothing is running in this project.`），
-  否则 MUST 同时给出配置数与实例数（`Found 2 running run configuration(s), 3 live instance(s).`）
-- **每条配置 MUST 带 Before launch 的两个方向**（HARD CONTRACT）：
-  - `beforeRunTasks[]`：它挂的前置步骤，每条给 `name` / `enabled` / `lastRun`（一条 `RunLogEntry`，
-    从没跑过时各字段为 `null` 但键保留）
-  - `beforeLaunchOf[]`：它本身是谁的 Before launch 步骤（非空 = 它此刻是在替那些配置跑，不是顶层运行）
-
-  > 为什么必须放在这里：Before launch 跑的是**独立 Run 会话**，构建通常几秒就结束，之后列表里只剩父配置。
-  > agent 只看到「什么都没在跑」时，最容易的误判就是「构建没执行」——而这恰恰是最贵的误判（会去重跑、
-  > 或者干脆改配置）。父配置在跑就说明前置步骤必然已经跑完，所以 `lastRun` 挂在父配置上是天然成立的。
-- 文本摘要 MUST 把 Before launch 的关系用一句话写出来（`before-launch: aidata-build@mbp (exit 0)` /
-  `this is a before-launch step of aidata@mbp`），MUST NOT 只放在 JSON 里
-
-> 与 `stop` / `rerun` 的区别是刻意的：那两个工具报告"它实际动过哪些实例"，所以保留已结束的记录
-> （退出码正是"停干净了没有"的证据）；list 回答的是"现在什么在跑"，所以整份返回里不含任何不在跑的东西，
-> 也不含恒为常量 / 不可信的字段（`isTemplate`、`running`、`exitCode`、`displayName`）。
->
-> 列表是 **索引**：定义、完整历史、日志内容走 `inspect_run_configuration`。
-> 例外只有 Before launch 的**关系与最近一次结果** —— 它必须在这里，因为「列表里没有构建」
-> 与「构建没执行」是两件事，而后者是代价很高的误判。
-
-输出 JSON：
-
-```json
-{
-  "configurations": [
-    {
-      "name": "console-web",
-      "type": "ShConfigurationType",
-      "beforeRunTasks": [
-        {
-          "name": "console-web-build",
-          "enabled": true,
-          "lastRun": {
-            "startedAt": 1792461973004,
-            "startedAtIso": "2026-10-20T02:06:13.004Z",
-            "endedAt": 1792461976921,
-            "durationMs": 3917,
-            "pid": 2087,
-            "exitCode": 0,
-            "logFile": "/…/tmp/ij_enhance_run__<key>_1792461973004_9f3c.log"
-          }
-        }
-      ],
-      "beforeLaunchOf": [],
-      "instances": [
-        {
-          "executionId": 1832,
-          "state": "running",
-          "pid": 2100,
-          "logFile": "/…/tmp/ij_enhance_run__<key>_1792461973004_a1b2.log"
-        }
-      ]
-    }
-  ]
-}
-```
-
-### 3.5 `stop_run_configuration`
-
-入参：
-
-| 参数                | 类型    | 必填 | 默认   | 说明                                        |
-|---------------------|---------|------|--------|---------------------------------------------|
-| `configurationName` | string  | 是   | —      | 要停的配置名                                |
-| `force`             | boolean | 否   | `true` | 固定等待窗口过后是否强杀                    |
-
-行为：
-
-- MUST 停掉该配置名下 **所有**未被终止的实例（不是只停最新的一个）
-- MUST 通过 IDE 自己的 `ProcessHandler` 停止，MUST NOT 用外部 `pkill` / 按端口杀
-- MUST 在固定等待窗口（300 秒）内等待实例真正退出；该窗口是工具行为，不开放参数
-- `force = true` 且超时后 MUST 对仍在终止中的 `KillableProcess` 调用 `killProcess()`
-- `configurationName` 缺失 → `isError = true`，`structuredContent.argument = "configurationName"`
-- 该配置没在跑 → `isError = false`（这是正常状态，不是错误），`matchedInstances = 0`
-- **"启动在飞" MUST 特殊处理 (HARD CONTRACT)**：该配置有"已提交但还没产出进程"的启动时
-  （`rerun` 的异步模式刚返回、或别的工具/人手刚发起），MUST 先 **有界等待**
-  （`PENDING_START_ATTACH_TIMEOUT_MS`，2000ms）让它挂上进程再照常停；等不到 MUST 如实说明
-  "启动仍在飞、什么都没停、稍后可能起来，请再调一次或先查状态"， **MUST NOT 报
-  `is not running; nothing to stop`** —— 那是假话：进程随后就会起来，而调用方以为已经停掉了
-  （实测：stop 返回成功 3 秒后进程在跑）
-- **可重入 (HARD CONTRACT)** —— 重复 stop MUST 幂等成功，MUST NOT 因为"它已经停了"报错；
-  并发 stop MUST 也各自安全（后到的一个通常看到"没在跑"，同样返回成功）。
-  理由：agent 在"确保它停掉"的意图下重复调用是完全正常的，不该让它去分辨"是失败还是本来就没跑"
-
-输出 JSON：
-
-```json
-{
-  "configurationName": "console > dev",
-  "matchedInstances": 2,
-  "requestedStops": 2,
-  "forcedKills": 0,
-  "timedOut": false,
-  "allTerminated": true,
-  "instances": [
-    ...
-  ],
-  "warnings": []
-}
-```
-
-### 3.6 `rerun_run_configuration`
-
-入参：
-
-| 参数                 | 类型    | 必填 | 默认 |
-|----------------------|---------|------|------|
-| `configurationName`  | string  | 是   | —    |
-
-行为 —— MUST 与 IDE 的 Rerun 按钮有同样的可观察效果：
-
-| 起始状态           | MUST 做什么                                        | `mode`      |
-|--------------------|----------------------------------------------------|-------------|
-| 至少一个实例在跑   | 先停掉全部活着的实例（等固定 300 秒窗口），再启动    | `RESTARTED` |
-| 没有实例在跑       | 直接启动                                           | `STARTED`   |
-| IDE 造不出执行环境 | 什么都不做，`warnings[]` 说明原因                  | `NO_OP`     |
-
-- **job / server MUST 分开等**（HARD CONTRACT）：`runKind` 为 `job` 时 MUST 等到进程终止并回传
-  `exitCode` + 完整输出；为 `server` 时 MUST 一启动就返回（它永不退出，等下去就是挂死）。
-  判定依据：`RemoteProcess` 类型恒为 server；其余读配置的 `<envs>`，有
-  `IDEA_MCP_ENHANCE_SERVER_RUN_CONFIG`（非 `false` / `0` / `no` / `off`）为 server，缺省为 job。
-  变量名只声明例外的那一边，和「缺省 job」的语义一致，不需要取反。判错的代价不对称 —— job 误判成 server
-  只是少等一次；server 误判成 job 会白等满预算
-- **`job` MUST 同步等到进程退出**：返回 `exitCode` + 完整输出；等满预算仍未退出时 MUST 如实报
-  `exited: false` + `exitCode: null`，并指向 `fullOutputPath` / `history[].exitCode`，MUST NOT 谎报成功或失败
-- **`server` MUST 只等到「启动被触发」**（平台接受请求并产出 Run 会话），MUST NOT 等进程真的起来：
-  `RemoteProcess` 的部署同步 + SSH 拉起都在后台线程里，耗时可观。返回 MUST 用
-  `triggered = true` + `started = null` 表达"发出去了、成功未确认"，MUST NOT 用 `started = true` 冒充
-  "服务可用"；`runningAfter` MUST 为 `null`。工具描述 MUST 给出退避节奏（2s / 4s / 8s / 16s）
-  并指明 `fullOutputPath` 是启动日志的唯一来源
-- **`deploy_remote_process` 的等待语义 MUST 与 `rerun` 一致**（HARD CONTRACT）：发布同样只等到「启动被触发」，
-  返回 `triggered = true` + `started = null`，`beforeRunTasks[]` MUST 与 `rerun` 同形。
-  两条路径的实质差异**只有 Stop 语义**：deploy 的 Stop 只关日志跟随、不 kill 远端；rerun 的 Stop 会 kill。
-  两个工具的描述 MUST 写明固定分工 —— **发布用远端 `{应用}@{env}` 配置（`deploy_remote_process`），
-  调试 / 重启用应用自己的配置（`rerun_run_configuration`）**，由配置类型决定，调用方 MUST NOT 临场判断
-- `programArguments` / `workingDirectory` / `envs` MUST NOT 作为入参暴露：**只能改配置本身**。
-  一次性覆盖只影响那一次、不落盘，运行时看不出来、事后也无法从 `history[]` 复现，
-  正是"工具返回语义要能自解释"的反面
-- **MUST 在启动 Remote Process 配置时临时打开 `autoReplace`**：否则远端已有同名进程会走
-  `Messages.showYesNoDialog`（`invokeAndWait` 的模态框），无头场景没人点它，调用会一直挂着
-
-- **MUST 在「确认进程真的起来」这条路径上同步等到它被创建**（并采集一段固定窗口的启动输出）之后才返回；
-  MUST NOT 发出启动请求后立刻做快照 —— 那样 `runningAfter` 必然读到 0，调用方会把"启动成功"误读成"启动失败"。
-  这条约束只作用于 `job`：`server` 走的是「触发即返回」，用 `triggered` / `started` 两个字段如实区分
-  "发出去了" 与 "确认起来了"。
-  等窗口用完仍未创建时，结果 MUST **如实表达"不知道"**：`triggered = false`、`started = null`、
-  `runningAfter = null`、`startFailure = null`、`sessionId = null`、`output = ""`，`transition[]` 以
-  `START_SUBMITTED` 收尾，`warnings[]` 说明结果未知、要用 `list_running_configurations` 轮询。
-  MUST NOT 用 `started = false` 冒充"不知道"——那会让 agent 去重试，反而可能起出第二个实例。
-  这种情况的典型原因是 before-launch（构建 / 另一个配置）还没跑完：平台在它跑完之前不会产出 Run 内容
-- **启动前的三道判断的"时机" MUST 是：停旧实例之前先问一次，真正提交之前再问一次**（HARD CONTRACT）：
-  ① 现在是否有模态对话框在等用户（扫 `Window.getWindows()` 里可见且带模态语义的 `Dialog`； **MUST NOT 用
-  `DialogWrapper.findInstanceFromFocus()`**——它读 `getFocusOwner()`，IDE 窗口没被聚焦时是 null，
-  实测判断会落空）② 这个配置现在能不能跑（`checkSettings`）③ 平台是否已经在启动它（`isStarting`）。 **先问再停**
-  是为了不让用户白掉一次服务：否则会"先把在跑的应用杀掉，再告诉用户需要你去 IDE 处理"（实测过这个坏顺序）。
-  **提交前再问一次**是因为状态会在"停止 + 构建执行环境"期间变化（用户中途打开对话框、别人抢先启动）。
-  第 ① 层是 **通用**的 EDT 卡点检测：`checkSettings` 只拦得住"平台因为 **这个配置**而不能跑"，拦不住"**别的**对话框占着
-  EDT"
-- **不能跑的时候 MUST 结构化拒绝，MUST NOT 让它走到"弹对话框"那条路**：平台在
-  `ExecutionManagerImpl.executeConfiguration` 里先问 `RunManagerImpl.canRunConfiguration`（实现是
-  `settings.checkSettings(executor)`），为 false 时 **弹 `RunDialog.editConfiguration` 模态对话框**。
-  agent / 无头场景里没人点它 ⇒ EDT 被永久占住 ⇒ 我们那次 `withContext(Dispatchers.EDT)` 提交再也回不来，
-  请求一直悬着、会话被移除、调用方拿到空 404（比"启动失败"还糟）。因此 MUST 用 **同一个公开方法**
-  `RunnerAndConfigurationSettings.checkSettings(executor)` 提前问一次：`IndexNotReadyException`（IDE 在建索引，
-  刚打开大项目时很常见）与 `RuntimeConfigurationError`（配置本身有致命问题）都要转成立刻、可读的结构化错误。
-  `checkSettings` 不覆盖 before-launch（`checkSettingsBeforeRun()` 默认空实现），这 **不是缺陷**：before-launch 配错了
-  是使用姿势问题，执行时就会暴露。另外 **MUST NOT 为"提交到 EDT"这一步新增超时**：它与"等进程创建"共用同一个
-  固定 300 秒的启动等待预算。但 MUST 保留这个上限——完全不留的话工具永远返回不了任何东西，
-  AI 拿到空 404， **也就没法把"请用户去 IDE 处理"转告出去**，而那正是这类卡点唯一的出路。
-  超时文案 MUST 区分"卡在哪一步"：卡在提交 ⇒ 多半是平台在弹模态对话框等用户交互，
-  MUST 要求 AI 转告用户去 IDE 里处理（并提醒排队中的提交可能稍后才真的发生）；卡在等进程 ⇒ 走 before-launch 那套文案
-- MUST NOT 用"拿到第一段输出就返回"来缩短等待：第一段通常是回显的启动命令行，MUST 采满窗口再返回
-- MUST 用 `ProgramRunner.Callback` 接住 `processStarted` / `processNotStarted`
-  （经 `ProgramRunnerUtil.executeConfigurationAsync`），与内置 `execute_run_configuration` 同一条路
-- MUST 在 `processStarted` 里给 `ProcessHandler` 挂输出监听并 `startNotify()`
-- `output` MUST 是新进程输出的内联预览，上限 10000 字符，超出时补 `<truncated>`
-- `fullOutputPath` MUST 指向完整日志文件，进程运行期间持续增长
-- `sessionId` 语义 MUST 与内置工具一致：单活实例用配置名，多活实例用 `<名字>#<executionId>`
-- `transition[]` MUST 按时间顺序给出状态节点（`STOPPED` / `STARTED` / `START_SUBMITTED` / `START_FAILED`）并带每步耗时；
-  停掉的旧实例的退出码 MUST 出现在第一个节点的 `detail` 里
-- `STARTED` 节点的 `elapsedMs` MUST 是"到进程真的被创建"的时间，MUST NOT 把返回前采集日志的固定窗口算进去
-  （否则摘要会写成"启动用了 2 秒"，而实际是等日志等了 2 秒）
-- 判断"新进程到底起没起" MUST 看 `started`，MUST NOT 只看 `mode`；`started` 是可空布尔，
-  `null` = "没等，不知道"（与仓库既有约定一致："值为 null = 进程还没起来"）
-- MUST NOT 改写项目的启动命令，MUST NOT 按命令行模式匹配，MUST NOT 依赖固定监听端口
-- **中间态 MUST 拒绝**（与 GUI 把 Rerun 按钮灰掉的状态同源：`FakeRerunAction.isEnabled` 判
-  `isStarting()` / `isProcessTerminating()`），且必须覆盖 **两档**：
-    1. 快照里能看到的中间态实例：`terminating`，或已创建进程但还没 `startNotified`
-    2. **Run 内容已创建、但进程还没挂上**（`processHandler == null`）——这一档在快照里是被丢掉的
-       （`toInstanceState` 对无 handler 的条目返回 null），而人手按下 Run 之后的那一小段恰好落在这里
-
-  拒绝 MUST 用 `isError = true` + 自洽文案（写明配置名与是启动中还是停止中，并建议稍后重试）。
-  这一层读的是平台里的 **真实状态**，因此 MUST 同时覆盖"用户在 IDE 里手动点 Run/Rerun"与
-  "内置 `execute_run_configuration`"这两种非本插件的发起来源
-
-- **发起启动前 MUST 先过平台自己的那道门**：`ProgramRunnerUtil.executeConfigurationAsync` 的源码是
-  `if (!manager.isStarting(environment)) { …executeConfiguration… }` —— 即"同配置 + 同 executor + 同 runner
-  正在启动"时，这次提交会被 **静默丢弃**（连回调都不装），既不回成功也不回失败。
-  因此 `rerun` MUST 在真正发起之前用 **同一个条件**（公开 API `ExecutionManager.isStarting(environment)`）
-  问一次，命中就立刻返回 `isError = true` + 自洽文案。
-  这样 MUST NOT 依赖本插件自建的"在飞"内存状态——平台状态对"谁发起的"一视同仁，手动点击起的运行同样算数
-- 碰撞窗口 = `inProgress` 的存活期 = **整个启动过程**：`executeConfiguration` 一进来就加 `inProgress`，
-  直到进程创建、`startNotify` 之后才减（源码里是 `inProgress.update { it - inProgressEntry }` 紧跟
-  `processHandler.startNotify()`）。而 before-launch 任务是在这中间跑的 ⇒ **构建期间 `isStarting` 就是 true**
-  （实测：给配置挂一个永不退出的 before-launch 后，第二次 rerun 立刻拿到"another start is already in progress"，
-  0 秒返回）。所以这个门能覆盖"构建中又发一次 rerun"这种长窗口场景，命中时给的是 0 秒的精确错误，
-  而不是让调用方干等到自己的超时（默认值下"慢停 + 慢启"的总时长还会超过会话耐心，结果直接丢成空 404）
-- 三层判定 MUST 保持互补：① 中间态（含"Run 内容已出现、进程还没挂上"）② 旧实例没停干净就不启动
-  ③ 平台启动门。三者读的都是平台状态，MUST NOT 合并、也 MUST NOT 用其中一层声称覆盖了全部并发来源
-- **旧实例没停干净时 MUST NOT 启动新进程**：那正是"同一配置留两个实例"的病根。此时 MUST 照常返回结构化结果：
-  `started = false`、`startFailure` 写明原因、`transition[]` 以 `START_FAILED` 收尾
-- **停止 / 启动 / 等 job 退出的预算是固定 300 秒，不开放参数 (HARD CONTRACT)**：与终端、部署那几组工具
-  统一成同一套语义。5 秒对真实的优雅退出太短，10 秒对 before-launch 的构建也太短，两者都会把正常
-  情况误报成失败。等不起的调用方自己轮询 `list_running_configurations`
-- **单次调用的时长 MUST 留在服务器的耐心之内 (HARD CONTRACT)**。前提是客户端**没有**挂
-  `GET /stream` 的 SSE 流：这种客户端下，请求悬着超过约 **15 秒**，MCP Server 会把 pending
-  transport 当超时清掉（`Pending StreamableHttp transport timed out` → `Removing session`），
-  于是工具算完也送不回结果，客户端拿到的是 **HTTP 404 空响应**。实测边界：8 秒能正常送达、20 秒不能； **官方工具也一样**（
-  `execute_run_configuration(waitForExit=true, timeout=30000)` 实测 30.1 秒后空 404）。
-  挂了流的客户端（OpenCode / 标准 streamable-http 客户端）不受这个 15 秒限制——实测 300 秒调用正常返回。
-  注意 `rerun` 的总时长是"停旧 + 等启动 + 输出窗口 + 等 job 退出"四段相加，job 配置最坏会到 10 分钟量级
-- **启动超时的文案 MUST 点明原因**：先用 `RunConfiguration.getBeforeRunTasks()` 查这个配置配了几个
-  before-launch 步骤；有就 MUST 说明"它们跑完之前平台不会产出 Run 内容，所以'还没启动'是正常现象"；
-  没有就 MUST 说明另一种可能（启动被忽略 / 启动更慢）。
-  文案 MUST 带上 **实际生效的毫秒数**（MUST NOT 写死）
-- **`beforeRunTasks[]` MUST 带回每条前置步骤最近一次运行，并直接给日志内容**（HARD CONTRACT）：
-  每条含 `name` / `enabled` / `output` / `lastRun`；`output` MUST 是该步骤最近一次日志的**尾部**
-  预览（上限 10000 字符，被截断时前缀 `<truncated at the start>`），读不到时为 `null`。
-  理由：前置构建的日志**不在**本次的 `output` / `fullOutputPath` 里（那两样只覆盖本配置），
-  只给路径等于让 agent 再去读文件——直接给内容才消掉这一步
-- 文本摘要 MUST 也带上 before-launch 的退出码与日志内容，MUST NOT 只放在 JSON 里
-- 输出 JSON：
-
-```json
-{
-  "configurationName": "console > dev",
-  "mode": "RESTARTED",
-  "triggered": true,
-  "started": null,
-  "startFailure": null,
-  "stoppedInstances": 1,
-  "runningAfter": null,
-  "runKind": "server",
-  "exited": null,
-  "exitCode": null,
-  "sessionId": "console > dev",
-  "beforeRunTasks": [
-    {
-      "name": "console-web-build",
-      "enabled": true,
-      "output": "> build\n✓ built in 3.9s\n",
-      "lastRun": {
-        "startedAt": 1792461973004,
-        "startedAtIso": "2026-10-20T02:06:13.004Z",
-        "endedAt": 1792461976921,
-        "durationMs": 3917,
-        "pid": 2087,
-        "exitCode": 0,
-        "logFile": "/…/tmp/ij_enhance_run__<key>_1792461973004_9f3c.log"
-      }
-    }
-  ],
-  "output": "",
-  "fullOutputPath": "/…/system/tmp/ij_rerun__console_dev_<uuid>.log",
-  "transition": [
-    {
-      "phase": "STOPPED",
-      "detail": "stop requested for 1 instance(s); forced kills: 0; exit codes: 0",
-      "elapsedMs": 180
-    },
-    {
-      "phase": "TRIGGERED",
-      "detail": "start triggered: execution 3, the process is not confirmed up",
-      "elapsedMs": 240
-    }
-  ],
-  "instances": [
-    ...
-  ],
-  "warnings": []
-}
-```
+- **service**：已有活实例 → `ALREADY_RUNNING`，MUST NOT 杀进程；`force: true` MUST 先停旧实例再启动
+- **job**：已有实例 → `ALREADY_RUNNING`；`force: true` MUST 停掉正在跑的那次再重跑，并让旧 `runID` 立即失效
+- **docker**：同配置在部署 → `ALREADY_DEPLOYING` + 该部署的 `runID`；单飞 MUST 基于真实 in-flight 状态
+  （MUST NOT 用 15s 之类的时间闩锁）；MUST NOT 提供 `force` —— Docker 插件没有可靠的取消入口
+- **services 覆盖**（仅 compose）：`run_docker(configurationName, services: [...])` MUST 作用在
+  部署配置的**副本**上（XML 深拷贝），MUST NOT 写回原配置、MUST NOT 新建或持久化 run configuration；
+  不传 = 用配置自己的选择，`[]` = 全部
 
 ### 3.7 返回值通用约定
 
@@ -560,16 +281,23 @@ MCP Server 在派发任何工具之前，先解析"这次调用针对哪个项�
 - `win@base` 两段 = 平台 + base（ **没有**环境）；`base@env` 两段 = base + 环境
 - 三段及以上：首段是 `win` 时中间是 base，否则首段并进 base
 
-### 3.11 Remote Process / Deployment 工具 (HARD CONTRACT)
+### 3.11 Docker 工具 (HARD CONTRACT)
 
-- `deploy_remote_process` MUST **触发即返回**（`triggered: true` + `started: null` 是正常结果），
-  MUST NOT 等远端进程退出；这个会话的 Stop 只关日志、不杀远端
-- `list_remote_processes` MUST 只读，直接查远端（`ps` + cwd / `docker ps`），
-  MUST NOT 依赖 IDE 的 Run 会话 —— 所以 IDE 外启动的进程也能看到
-- `get_ssh_servers` / `sync_deployments` 是隐藏数据通道，MUST NOT 出现在模型可见工具表
+- 读 MUST 走 Docker 后端模型（`DockerServerRuntimesManager` → `DockerRuntimesManager`），
+  MUST NOT 依赖 remoteServers 的部署记录 —— Air 的 split 模式下它在 frontend，后端读不到
+- 读工具 MUST 先确保至少有一条 Docker 连接（按项目里的 `docker-deploy` 配置按需连接一次），
+  避免 IDE 重启后第一次调用误报「没有 compose 项目」
+- `run_docker` MUST 同步等到部署进入终态（`deploy(...).await()`）；等待有界（见 §3.4），
+  MUST NOT 把一次 MCP 调用挂到传输层超时
+- 部署在跑时 MUST 返回 `ALREADY_DEPLOYING` + `runID`；没有可靠取消入口，MUST NOT 提供 `force`
+- 部署前 MUST 摘掉 manager 里已 disposed 的 compose 项目运行时（否则复用会抛
+  "parent has already been disposed"）；MUST NOT 断开 / 重连 Docker 连接
+- `RemoteServer` 实例 MUST 按 `(项目, server 名)` 缓存；部署 MUST 复用已有连接
+- 部署长时间停在 `DEPLOYING`、远端又没有容器时，状态文案 MUST 提示重启 IDE（或先在 Services 面板重连）
+- `get_project_context` / `sync_deployments` / `upload_deployment` / `download_deployment` 是隐藏数据通道，MUST NOT 出现在模型可见工具表
 - `com.jetbrains.plugins.webDeployment` 缺失时 MUST 安静跳过 deployment 的两个工具，
   其余工具与 prompt 功能照常工作
-- 文件传输 MUST 走 SSH（`RemoteSshClient` / `RemoteProcessSync`），
+- 文件传输 MUST 走插件自己的 `remote_upload` / `remote_download`（opencode-idea 侧），
   MUST NOT 依赖 webDeployment 的上传下载入口
 
 ## 4. 安全与代码规范 (HARD RULES)

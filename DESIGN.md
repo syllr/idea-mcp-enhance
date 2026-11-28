@@ -215,19 +215,17 @@ ExecutionEnvironmentBuilder
 （"不知道"），绝不能拿提交瞬间的快照冒充结果（那正是上面那个 P1 的病根）。
 最常见的成因是 before-launch 还没跑完——平台在它跑完之前不会产出 Run 内容。
 
-**job / server 决定等到哪一步**：`RemoteProcess` 的反向代理会话跟随远端日志、永不终止，等退出就是等死；
-而一个构建脚本跑完就该拿到 `exitCode`。平台没有任何 API 能区分两者（`console-dev` 与
-`aidata-build@mbp` 类型相同），所以由配置自己在 `<envs>` 里声明
+**job / server 决定等到哪一步**：一个构建脚本跑完就该拿到 `exitCode`，而常驻 service 永不退出。
+平台没有任何 API 能区分两者（`console-dev` 与 `aidata-build@mbp` 类型相同），所以由配置自己在 `<envs>` 里声明
 `IDEA_MCP_ENHANCE_SERVER_RUN_CONFIG`：写了是 server，缺省是 job。变量名刻意和缺省同向 ——
 需要额外标注的只有例外那一类（server），不写成 `..._JOB` 就不用每次读它时反着理解。
 判定实现见 `mcp/RunKind.kt` 的 KDoc（含"为什么不能塞自定义 `<option>`"的平台依据）。
 
 **server 只保证「触发」**：`ProgramRunnerUtil.executeConfigurationAsync` 的 `processStarted` 一到，
-平台就已经建好 Run 会话，但 `RemoteProcess` 的部署同步 / 上传 / SSH 拉起全在 `RemoteProcessHandler`
-的后台线程里，本地进程也还没起。所以 server 路径 `awaitUp = false`：不轮询进程、不采输出窗口、
-不收敛快照，直接返回 `triggered = true` + `started = null`。成功与否由调用方按 2s / 4s / 8s / 16s 退避
-查 `list_running_configurations`，启动日志读 `fullOutputPath`。真正的"起来了"信号是
-`REMOTE_PROCESS_STARTED`（远端同步 + 拉起完成后由 handler 自己置位），但 rerun 不再等它。
+平台就已经建好 Run 会话，但 before-launch / 启动链还在后台线程里，本地进程也还没起。
+所以 service 路径 `awaitUp = false`：不轮询进程、不采输出窗口、不收敛快照，直接返回
+`triggered = true` + `started = null`。成功与否由调用方查 `service_status`（或 `list_running_services`），
+启动日志读 `fullOutputPath`。
 
 `createOrNull` 返回 null 时如实报 `mode = NO_OP` 并说明原因，而不是硬启一个大概率失败的东西。
 
@@ -369,19 +367,16 @@ Cannot create extension (class=Z.Z.Z.Z.Z) [Plugin: com.intellij.modules.ultimate
 | `mcp/RunConfigDefinitionAccess.kt`                   | 平台 | 读 `.run.xml`、解析 options / envs / method                                                                                           |
 | `mcp/RunConfigDefinitionSchemas.kt`                  | 纯   | `inspect` 描述符                                                                                                                      |
 | `mcp/RunConfigDefinitionToolsProvider.kt`            | 编排 | `inspect_run_configuration`                                                                                                           |
-| `mcp/RunLifecycleToolsProvider.kt`                   | 编排 | `RunLifecycleToolsProvider` + `BaseRunTool` + 三个工具                                                                                |
+| `mcp/RunLifecycleToolsProvider.kt`                   | 编排 | `RunLifecycleToolsProvider` + `BaseRunTool` + 共享常量与辅助函数                                                                      |
+| `mcp/RunTargetTools.kt` / `RunTargetSchemas.kt`      | 编排/纯 | 三类 run 工具 + runID 协议 + 输出 schema                                                                                            |
+| `mcp/RunHandles.kt`                                  | 纯   | runID 生成 / 服务端退避 / 保留期                                                                                                      |
+| `mcp/DockerToolsProvider.kt`                         | 编排 | `run_docker` + Docker 后端模型的只读工具                                                                                              |
 | `mcp/RunConfigurationStamping.kt`                    | 平台 | 用 `ExecutionListener` 给 `ProcessHandler` 盖配置名                                                                                   |
-| `mcp/RemoteProcessRunConfiguration.kt`               | 平台 | `RemoteProcess` 配置类型 + SettingsEditor                                                                                             |
-| `mcp/RemoteProcessRunProfileState.kt`                | 平台 | 部署同步 + SSH 启动                                                                                                                   |
-| `mcp/RemoteProcessFinder.kt` / `RemoteProcessHosts.kt` | 平台 | 找配置 / 读项目级 `hosts.json`                                                                                                        |
-| `mcp/RemoteProcessSync.kt` / `RemoteSshClient.kt`    | 平台 | SFTP 差量同步 / SSH 执行                                                                                                              |
-| `mcp/RemoteProcessToolsProvider.kt`                  | 编排 | `deploy_remote_process` / `list_remote_processes`                                                                                     |
-| `mcp/RemoteProcessDeploySchemas.kt`                  | 纯   | 两个 Remote Process 工具的描述符 / 输出 schema                                                                                        |
 | `mcp/DeploymentModels.kt` / `DeploymentSchemas.kt`   | 纯   | SFTP server + 凭据 + 路径映射 → JSON；数据通道 schema                                                                                 |
 | `mcp/DeploymentAccess.kt`                            | 平台 | **全插件唯一** import webDeployment 的文件                                                                                            |
-| `mcp/DeploymentToolsProvider.kt`                     | 编排 | `get_ssh_servers` / `sync_deployments`                                                                                                |
+| `mcp/DeploymentToolsProvider.kt` / `DeploymentTransferToolsProvider.kt` | 编排 | `sync_deployments` / `upload_deployment` / `download_deployment`                                                                      |
 | `mcp/TerminalEnv.kt` + `*TerminalEnv.kt`             | 纯/平台 | 5 个 provider 按固定顺序拼 `PATH`                                                                                                     |
-| `mcp/ProjectEnvSchemas.kt` / `ProjectEnvToolsProvider.kt` | 纯/编排 | `get_project_env`                                                                                                                     |
+| `mcp/SessionContextSchemas.kt` / `SessionContextToolsProvider.kt` | 纯/编排 | `get_project_context`                                                                                                                 |
 | `mcp/McpToolBase.kt` / `LocalPath.kt`                | 编排/纯 | 异常兜底、项目解析；路径规范化                                                                                                        |
 | `ui/AgentThreadsRightLayoutExtension.kt`             | 平台 | 默认布局扩展：把内置 `air.threads` 改挂右栏                                                                                           |
 | `resources/META-INF/plugin.xml`                      | —    | 插件描述 + 2 个 action + 默认布局扩展 + 可选依赖声明                                                                                  |
@@ -390,7 +385,7 @@ Cannot create extension (class=Z.Z.Z.Z.Z) [Plugin: com.intellij.modules.ultimate
 | `test/.../format/PromptFormatTest.kt`                | 纯   | prompt 格式契约                                                                                                                       |
 | `test/.../mcp/RunLifecycleSchemaTest.kt`             | 纯   | MCP 契约                                                                                                                              |
 | `test/.../mcp/RunLogAndNamingTest.kt` / `RunLogTailTest.kt` | 纯 | 命名 / 日志条目 / 尾部预览                                                                                                       |
-| `test/.../mcp/RunKindTest.kt` / `RemoteProcessKindTest.kt` | 纯 | job / server 判定                                                                                                                 |
+| `test/.../mcp/RunKindTest.kt`                         | 纯 | job / server 判定                                                                                                                       |
 | `test/.../mcp/DeploymentSchemaTest.kt` / `LocalPathTest.kt` / `ProjectEnvTest.kt` | 纯 | 数据通道 schema / 路径 / 环境                                                                                       |
 | `test/.../actions/EditorDiagnosticsTest.kt`          | 平台 | 诊断采集（当前 `@Ignore`）                                                                                                            |
 | `.github/workflows/build.yml`                        | —    | CI：test / build / verify / publish(tag)                                                                                              |
@@ -422,16 +417,18 @@ MCP 工具的等待上限（默认 300s）是 **有意的**：避免 agent 卡�
 
 | 工具                                                 | 定位      | 回答什么                                     |
 |------------------------------------------------------|-----------|----------------------------------------------|
-| `list_running_configurations`                        | **索引**  | 谁在跑、几个实例、各自 pid / 状态 / 日志路径 |
+| `list_run_configurations`                            | **索引**  | 有哪些配置、各自属于 service / job / docker  |
+| `list_running_services` / `list_running_jobs`        | **索引**  | 谁在跑、几个实例、各自 pid / 状态 / 日志路径 |
 | `inspect_run_configuration`                          | **详情**  | 这个配置是什么、跑过几次、每次的日志在哪     |
-| `stop_run_configuration` / `rerun_run_configuration` | 动作      | 停止 / 重启的执行报告                        |
+| `run_service` / `run_job` / `run_docker` / `stop_*` / `restart_service` | 动作 | 启动 / 停止的执行报告 |
 
 **只读**：新建 / 修改 / 删除配置回到 IDE 界面做。可重复的流程固化成 job skill
 （`.opencode/skills/job-<名>/`，见 opencode-idea 侧的 `run-job-manager`），不再由 agent 代写
 `.run/` 下的 xml 文件 —— 没有写入口，也就不需要"只有一个写入口"这条提示词纪律。
 
-**枚举不重复造轮子**：内置的 `get_run_configurations` 已经回答"项目里有哪些配置"，
-所以 **不新增** `list_run_configurations`；定义态的读取由 `inspect_run_configuration` 承担。
+**枚举自己提供**：`list_run_configurations` 回答"项目里有哪些配置、分别是什么形态"（内置的
+`get_run_configurations` 返回的是另一种形状，不满足按 service / job / docker 分流的需要）；
+定义态的详情由 `inspect_run_configuration` 承担。
 
 ### 7.2 一个配置、多个实例、一个实例一份日志
 

@@ -211,7 +211,7 @@ class RunLogAndNamingTest {
         val json = RunningConfiguration(
             state = RunConfigurationState(
                 name = "aidata@mbp",
-                typeId = "RemoteProcess",
+                typeId = "ShConfigurationType",
                 isTemplate = false,
                 uniqueId = "uid",
                 instances = listOf(instance(1, logFile = "/tmp/a.log")),
@@ -239,7 +239,7 @@ class RunLogAndNamingTest {
         val json = RunningConfiguration(
             state = RunConfigurationState(
                 name = "aidata@mbp",
-                typeId = "RemoteProcess",
+                typeId = "ShConfigurationType",
                 isTemplate = false,
                 uniqueId = "uid",
                 instances = listOf(instance(1)),
@@ -301,7 +301,7 @@ class RunLogAndNamingTest {
     @Test
     fun `inspect 的 JSON 带定义 实例与历史且没有派生计数`() {
         val inspection = RunConfigurationInspection(
-            configurationName = "win@console-web@testenv",
+            runConfig = "win@console-web@testenv",
             typeId = "ShConfigurationType",
             typeDisplayName = "Shell Script",
             typeKnown = true,
@@ -319,7 +319,7 @@ class RunLogAndNamingTest {
                 RunBeforeLaunchTask(
                     step = RunBeforeLaunchStep(
                         taskKind = "RunConfigurationTask",
-                        configurationName = "build",
+                        runConfig = "build",
                         configurationType = "NodeJSConfigurationType",
                         enabled = true,
                     ),
@@ -335,7 +335,7 @@ class RunLogAndNamingTest {
 
         assertEquals(
             setOf(
-                "configurationName", "type", "typeDisplayName", "typeKnown", "storage", "isTemplate", "canRun",
+                "runConfig", "type", "typeDisplayName", "typeKnown", "storage", "isTemplate", "canRun",
                 "canRunBlockedReason", "naming", "attributes", "options", "envs", "beforeRunTasks",
                 "configurationXml", "instances", "history", "warnings",
             ),
@@ -378,7 +378,7 @@ class RunLogAndNamingTest {
             )
             assertEquals(
                 "${tool.descriptor.name} 只有配置名是必填的",
-                setOf("configurationName"),
+                setOf("runConfig"),
                 schema.requiredProperties,
             )
             assertNotNull(tool.descriptor.outputSchema)

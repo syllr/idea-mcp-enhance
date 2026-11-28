@@ -81,10 +81,10 @@ internal fun availableConfigurationNames(project: Project): List<String> =
         .sorted()
 
 /** 按名字找配置：先精确匹配，再忽略大小写。 */
-internal fun findSettingsByName(project: Project, configurationName: String): RunnerAndConfigurationSettings? {
+internal fun findSettingsByName(project: Project, runConfig: String): RunnerAndConfigurationSettings? {
     val all = RunManager.getInstance(project).allSettings
-    all.firstOrNull { it.name == configurationName }?.let { return it }
-    return all.firstOrNull { it.name.equals(configurationName, ignoreCase = true) }
+    all.firstOrNull { it.name == runConfig }?.let { return it }
+    return all.firstOrNull { it.name.equals(runConfig, ignoreCase = true) }
 }
 
 /** 该配置配了几个 before-launch 步骤（构建 / 另一个 run configuration 等）。用于超时文案。 */
@@ -281,10 +281,14 @@ internal fun scriptFileExists(project: Project, scriptPath: String): Boolean = r
 }.getOrDefault(false)
 
 /** 该配置名下**仍在跑**（或正在终止）的 Run 内容。 */
-internal fun activeDescriptorsFor(project: Project, configurationName: String): List<RunContentDescriptor> =
-    descriptorsByConfigurationName(project)[configurationName]
+internal fun activeDescriptorsFor(project: Project, runConfig: String): List<RunContentDescriptor> =
+    descriptorsByConfigurationName(project)[runConfig]
         .orEmpty()
         .filter { it.processHandler?.isProcessTerminated == false }
+
+/** 按 execution id 找回同一次 Run 内容（job 的 runID 续查靠它）。 */
+internal fun descriptorByExecutionId(project: Project, executionId: Long): RunContentDescriptor? =
+    RunContentManager.getInstance(project).allDescriptors.firstOrNull { it.executionId == executionId }
 
 /**
  * 该配置名下是否有**已经创建、但进程还没挂上的 Run 内容**。
@@ -293,8 +297,11 @@ internal fun activeDescriptorsFor(project: Project, configurationName: String): 
  * （见 [toInstanceState] 的注释），于是一个"刚被点起来的 run"在快照里什么都不像——
  * 而人手从按下 Run 到进程真正建好之间的那一档，恰好落在这里。
  */
-internal fun hasPendingRunContent(project: Project, configurationName: String): Boolean =
-    descriptorsByConfigurationName(project)[configurationName].orEmpty().any { it.processHandler == null }
+internal fun hasPendingRunContent(project: Project, runConfig: String): Boolean =
+    descriptorsByConfigurationName(project)[runConfig].orEmpty().any { it.processHandler == null }
+
+/** Docker Compose / Dockerfile / Docker Image 部署配置的类型 id（与 `.run` XML 的 `type` 一致）。 */
+internal const val DEPLOYMENT_CONFIGURATION_TYPE_ID = "docker-deploy"
 
 /** 配置 + 其实例状态 → 纯数据快照。 */
 internal fun snapshotOf(project: Project, settings: RunnerAndConfigurationSettings): RunConfigurationState {
@@ -316,7 +323,7 @@ internal fun allConfigurationStates(project: Project): List<RunConfigurationStat
  * 反向索引：**被挂配置名 → 把它挂成 Before launch 的父配置名**。
  *
  * Before launch 跑的是独立的 Run 会话，会话上只有它自己的名字。没有这张表，
- * `list_running_configurations` 只能给出一串互不相干的配置名，agent 无从知道
+ * `list_running_services` / `list_running_jobs` 只能给出一串互不相干的配置名，agent 无从知道
  * `aidata-build@mbp` 正在为 `aidata@mbp` 构建。
  *
  * 只读 `.run.xml` 的定义（不经平台 API）：`RunnerAndConfigurationSettings` 不暴露
@@ -327,7 +334,7 @@ internal fun beforeLaunchParents(project: Project): Map<String, List<String>> {
     for (settings in RunManager.getInstance(project).allSettings) {
         if (settings.isTemplate) continue
         for (task in readRunConfigurationDefinition(project, settings)?.beforeRunTasks.orEmpty()) {
-            val child = task.configurationName?.takeIf { it.isNotBlank() } ?: continue
+            val child = task.runConfig?.takeIf { it.isNotBlank() } ?: continue
             result.getOrPut(child) { mutableListOf() } += settings.name
         }
     }
@@ -342,14 +349,14 @@ internal fun beforeLaunchParents(project: Project): Map<String, List<String>> {
  */
 internal fun beforeRunStepsWithLastRun(
     project: Project,
-    configurationName: String,
+    runConfig: String,
     /** true = 顺带把最近一次运行的日志尾部读出来（`rerun` 要这个，`list` 不要）。 */
     includeLogOutput: Boolean = false,
 ): List<RunningBeforeLaunchStep> {
-    val settings = findSettingsByName(project, configurationName) ?: return emptyList()
+    val settings = findSettingsByName(project, runConfig) ?: return emptyList()
     val tasks = readRunConfigurationDefinition(project, settings)?.beforeRunTasks.orEmpty()
     return tasks.mapNotNull { task ->
-        val name = task.configurationName?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val name = task.runConfig?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
         val lastRun = listRunLogs(project, name).firstOrNull()
         RunningBeforeLaunchStep(
             name = name,
@@ -399,8 +406,7 @@ internal fun RunContentDescriptor.toInstanceState(): RunInstanceState? {
  * 包内可见：日志侧（[RunLogAccess] 写 sidecar）也要用它。
  */
 internal fun processPidOrNull(handler: ProcessHandler): Long? =
-    handler.getUserData(REMOTE_PROCESS_PID)
-        ?: (handler as? BaseProcessHandler<*>)?.process?.let { process -> runCatching { process.pid() }.getOrNull() }
+    (handler as? BaseProcessHandler<*>)?.process?.let { process -> runCatching { process.pid() }.getOrNull() }
 
 /**
  * 请求停止一个进程，等价于 `ExecutionManagerImpl.stopProcess`，但只用公开 API。
@@ -526,7 +532,7 @@ internal fun buildRunEnvironment(project: Project, settings: RunnerAndConfigurat
  *
  * @param settings 目标配置。既用来取名字（日志文件名 / sessionId），也用来在启动后取"收敛快照"
  * @param startTimeoutMs 从"发出启动请求"到"等到进程被创建"的上限。超时不是失败：返回
- *   [StartOutcome.submittedOnly]（`started = null`，结果未知），由调用方轮询 `list_running_configurations`
+ *   [StartOutcome.submittedOnly]（`started = null`，结果未知），由调用方轮询 `list_running_services` / `list_running_jobs`
  * @param outputGraceMs 进程起来后再采集这么久的输出才返回。server 类配置永不退出，只能给它一个固定窗口；
  *   这段时间就是"启动日志"（`output` 内联预览）能拿到多少的代价。日志文件 [StartOutcome.fullOutputPath]
  *   不受这个窗口限制，会在进程整个生命周期里持续增长
@@ -553,11 +559,16 @@ internal suspend fun startRunAndAwait(
     var outputPath: Path? = null
     var collector = RunOutputCollector(null)
 
-    val settled = CompletableDeferred<Result<RunContentDescriptor>>()
+    // 部署型配置（DeployToServer：docker-compose / dockerfile / docker-image）是异步部署：
+    // `DeployToServerState.execute` 发起 `ServerConnection.deploy(...)` 后直接返回 null，
+    // 平台随地把 null 交给回调。descriptor 因此**必须可空**，否则这里会抛
+    // "Parameter specified as non-null is null ... processStarted"，
+    // 把一个已经触发成功的部署误报成启动失败。
+    val settled = CompletableDeferred<Result<RunContentDescriptor?>>()
     val callback = object : ProgramRunner.Callback {
-        override fun processStarted(descriptor: RunContentDescriptor) {
+        override fun processStarted(descriptor: RunContentDescriptor?) {
             // 官方也是在这里挂监听 + startNotify：descriptor 到手时进程可能已创建但输出还没被订阅
-            descriptor.processHandler?.let { handler ->
+            descriptor?.processHandler?.let { handler ->
                 // **必须先接采集、再 startNotify**：我们自己的这个回调一旦先 startNotify，
                 // 平台的 `processStarting` 就会因为 `isStartNotified == true` 被整个跳过
                 // （ExecutionManagerImpl 里 offset 270 的分支），日志就只能落到 `processStarted` 之后 ——
@@ -647,6 +658,24 @@ internal suspend fun startRunAndAwait(
         )
     }
 
+    if (descriptor == null) {
+        // 部署型配置的正常形态：平台接受了启动请求，但仍然没有 Run 内容。
+        // 此时没有 ProcessHandler，也就没有 executionId / pid / 日志文件 / 退出码，
+        // 任何"等进程起来"的动作都只会空等。按「已触发、后台执行」返回。
+        return StartOutcome(
+            executionId = null,
+            pid = null,
+            sessionId = null,
+            output = "",
+            fullOutputPath = outputPath?.toString(),
+            startElapsedMs = elapsedMsSince(startedAtNanos),
+            failure = null,
+            state = snapshotOf(project, settings),
+            triggeredOnly = true,
+            runContent = false,
+        )
+    }
+
     val handler = descriptor.processHandler
     var state = snapshotOf(project, settings)
     var upElapsedMs = elapsedMsSince(startedAtNanos)
@@ -654,7 +683,6 @@ internal suspend fun startRunAndAwait(
     var exitCode: Int? = null
     if (handler != null && !awaitUp) {
         // 只确认「触发」：平台已经接受启动请求并建了 Run 会话，但
-        // RemoteProcess 的同步 / 上传 / 拉起都在后台线程里，本地进程也还没起。
         // 这里只拍一张快照，不轮询、不等输出窗口 —— 调用方自己退避查。
         state = snapshotOf(project, settings)
     } else if (handler != null) {
@@ -729,12 +757,25 @@ internal data class StartOutcome(
      * 只是后面的同步 / 上传 / 拉起还在后台跑。
      */
     val triggeredOnly: Boolean = false,
+    /**
+     * 这次启动是否产出了 Run 内容（Run 标签页 / ProcessHandler）。
+     *
+     * `false` = 部署型配置（`DeployToServer`：docker-compose / dockerfile / docker-image）。
+     * 平台接受了启动请求，但 `DeployToServerState.execute` 异步发起部署后返回 null，
+     * 没有 Run 会话、没有进程、没有退出码，也没有本地日志文件。
+     */
+    val runContent: Boolean = true,
 ) {
     /** 新进程是否真的起来了（[triggeredOnly] 时永远为 false —— "不知道"由调用方表达）。 */
     val started: Boolean get() = failure == null && executionId != null && !triggeredOnly
 
-    /** 启动请求是否已被平台接受（拿到了 Run 会话）。 */
-    val triggered: Boolean get() = failure == null && executionId != null
+    /**
+     * 启动请求是否已被平台接受。
+     *
+     * 部署型配置没有 executionId，但回调已被调用，说明平台确实接受了这次启动，
+     * 因此也算 triggered —— 否则第一次调用会被误报成失败。
+     */
+    val triggered: Boolean get() = failure == null && (executionId != null || !runContent)
 
     /** 启动了但**没等**：结果未知（与 [started] = false 是两回事）。 */
     val awaited: Boolean get() = !submittedOnly
@@ -781,10 +822,7 @@ private suspend fun awaitProcessUp(handler: ProcessHandler, timeoutMs: Int) {
     val deadline = deadlineNanos(timeoutMs.toLong())
     var attempt = 0
     while (System.nanoTime() < deadline) {
-        if (handler.isProcessTerminated ||
-            handler.getUserData(REMOTE_PROCESS_STARTED) == true ||
-            processPidOrNull(handler) != null
-        ) {
+        if (handler.isProcessTerminated || processPidOrNull(handler) != null) {
             return
         }
         delay(retryBackoffMs(attempt++))

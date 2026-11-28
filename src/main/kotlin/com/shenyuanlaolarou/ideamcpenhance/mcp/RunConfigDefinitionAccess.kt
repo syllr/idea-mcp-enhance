@@ -44,7 +44,7 @@ internal data class RunBeforeLaunchStep(
     /** 任务种类，即 `<option name="…">` 上的 name（`RunConfigurationTask`、`MakeBeforeRunTask` 等）。 */
     val taskKind: String?,
     /** 这个任务指向哪个 run configuration（"跑另一个配置"时才有）。 */
-    val configurationName: String?,
+    val runConfig: String?,
     /** 被挂配置自己的类型 id（`run_configuration_type`），例如 `NodeJSConfigurationType`。 */
     val configurationType: String?,
     /** 这一条是否启用。缺省按启用处理（平台写文件时只在需要时写 `enabled`）。 */
@@ -151,7 +151,7 @@ internal fun parseRunConfigurationDefinition(configuration: Element): RunConfigu
         method.getChildren("option").map { child ->
             RunBeforeLaunchStep(
                 taskKind = child.getAttributeValue("name"),
-                configurationName = child.getAttributeValue("run_configuration_name"),
+                runConfig = child.getAttributeValue("run_configuration_name"),
                 configurationType = child.getAttributeValue("run_configuration_type"),
                 // 平台写文件时只在需要时才写 enabled，缺省即启用。
                 enabled = child.getAttributeValue("enabled")?.toBooleanStrictOrNull() ?: true,

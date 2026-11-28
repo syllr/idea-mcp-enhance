@@ -1,0 +1,12 @@
+<!--
+  Docker 工具只在 Docker 插件存在时加载（链式 optional 依赖，见 mcpserver.xml）。
+
+  这些类引用 com.intellij.docker.*，因此必须在确认 Docker 插件存在后才注册；
+  没有 Docker 的 IDE 上，docker.xml 根本不会被读取。
+-->
+<idea-plugin>
+    <extensions defaultExtensionNs="com.intellij">
+        <mcpServer.mcpToolsProvider
+                implementation="com.shenyuanlaolarou.ideamcpenhance.mcp.DockerToolsProvider"/>
+    </extensions>
+</idea-plugin>

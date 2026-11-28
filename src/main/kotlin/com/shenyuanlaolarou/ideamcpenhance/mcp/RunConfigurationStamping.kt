@@ -30,7 +30,7 @@ import com.intellij.openapi.util.Key
  * 读的时候用 `descriptor.processHandler`（公开）取回**同一个** handler 上的戳。
  *
  * 这套事件由 `ExecutionManagerImpl` 发出，而 IDE 的 Run / Rerun 按钮、内置
- * `execute_run_configuration`、以及本插件的 `rerun` 全都走
+ * `execute_run_configuration`、以及本插件的 `run_*` 全都走
  * `ProgramRunnerUtil.executeConfigurationAsync` → `ExecutionManagerImpl.executeConfiguration`，
  * 所以三条来源都能被盖上戳。
  *
@@ -71,7 +71,7 @@ internal fun RunContentDescriptor.stampedConfigurationName(): String? =
  * ## 覆盖范围
  *
  * 监听在项目打开时挂上，所以"项目里跑起来的进程"都会被盖章、都会被采集：IDE 的 Run/Rerun 按钮、
- * 内置 `execute_run_configuration`、本插件的 `rerun` 都走 `ExecutionManagerImpl` 这条路。
+ * 内置 `execute_run_configuration`、本插件的 `run_*` 都走 `ExecutionManagerImpl` 这条路。
  */
 internal class RunConfigurationNameStamper : ProjectActivity {
     override suspend fun execute(project: Project) {
@@ -88,7 +88,7 @@ internal class RunConfigurationNameStamper : ProjectActivity {
                     stampConfigurationName(handler, environment)
                     startRunLogCapture(
                         project = project,
-                        configurationName = configurationNameOf(environment),
+                        runConfig = runConfigOf(environment),
                         typeId = environment.runnerAndConfigurationSettings?.type?.id,
                         handler = handler,
                     )?.let { stamp -> stampRunLog(handler, stamp) }
@@ -107,7 +107,7 @@ internal class RunConfigurationNameStamper : ProjectActivity {
                     if (handler.runLogStamp() == null) {
                         startRunLogCapture(
                             project = project,
-                            configurationName = configurationNameOf(environment),
+                            runConfig = runConfigOf(environment),
                             typeId = environment.runnerAndConfigurationSettings?.type?.id,
                             handler = handler,
                         )?.let { stamp -> stampRunLog(handler, stamp) }
@@ -119,5 +119,5 @@ internal class RunConfigurationNameStamper : ProjectActivity {
 }
 
 /** 配置名：优先取配置本身，退化取 run profile。 */
-private fun configurationNameOf(environment: ExecutionEnvironment): String =
+private fun runConfigOf(environment: ExecutionEnvironment): String =
     environment.runnerAndConfigurationSettings?.name ?: environment.runProfile.name

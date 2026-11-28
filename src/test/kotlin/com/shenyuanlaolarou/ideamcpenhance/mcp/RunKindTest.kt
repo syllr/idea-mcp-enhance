@@ -76,7 +76,7 @@ class RunConfigurationDefinitionParseTest {
     fun `前置任务读出类型 名称与启用状态`() {
         val definition = parseConfiguration(
             """
-            <configuration name="aidata@mbp" type="RemoteProcess">
+            <configuration name="aidata@mbp" type="ShConfigurationType">
               <method v="2">
                 <option name="RunConfigurationTask" enabled="true"
                         run_configuration_name="aidata-build@mbp"
@@ -89,7 +89,7 @@ class RunConfigurationDefinitionParseTest {
         assertEquals(1, definition.beforeRunTasks.size)
         val task = definition.beforeRunTasks.single()
         assertEquals("RunConfigurationTask", task.taskKind)
-        assertEquals("aidata-build@mbp", task.configurationName)
+        assertEquals("aidata-build@mbp", task.runConfig)
         assertEquals("NodeJSConfigurationType", task.configurationType)
         assertTrue(task.enabled)
     }
@@ -98,7 +98,7 @@ class RunConfigurationDefinitionParseTest {
     fun `没写 enabled 时按启用处理`() {
         val definition = parseConfiguration(
             """
-            <configuration name="x" type="RemoteProcess">
+            <configuration name="x" type="ShConfigurationType">
               <method v="2">
                 <option name="RunConfigurationTask"
                         run_configuration_name="build" />
@@ -114,7 +114,7 @@ class RunConfigurationDefinitionParseTest {
     fun `多个前置任务按文件里的顺序排列`() {
         val definition = parseConfiguration(
             """
-            <configuration name="x" type="RemoteProcess">
+            <configuration name="x" type="ShConfigurationType">
               <method v="2">
                 <option name="RunConfigurationTask" run_configuration_name="first" />
                 <option name="RunConfigurationTask" run_configuration_name="second" />
@@ -125,7 +125,7 @@ class RunConfigurationDefinitionParseTest {
 
         assertEquals(
             listOf("first", "second"),
-            definition.beforeRunTasks.map { it.configurationName },
+            definition.beforeRunTasks.map { it.runConfig },
         )
     }
 
@@ -149,7 +149,7 @@ class RunConfigurationDefinitionParseTest {
     @Test
     fun `没有 method 就没有前置任务`() {
         val definition = parseConfiguration(
-            """<configuration name="x" type="RemoteProcess" />""",
+            """<configuration name="x" type="ShConfigurationType" />""",
         )
 
         assertTrue(definition.beforeRunTasks.isEmpty())
@@ -159,7 +159,7 @@ class RunConfigurationDefinitionParseTest {
     fun `前置任务的 JSON 带类型 名称 类型 id 与启用状态`() {
         val definition = parseConfiguration(
             """
-            <configuration name="x" type="RemoteProcess">
+            <configuration name="x" type="ShConfigurationType">
               <method v="2">
                 <option name="RunConfigurationTask" enabled="false"
                         run_configuration_name="build"

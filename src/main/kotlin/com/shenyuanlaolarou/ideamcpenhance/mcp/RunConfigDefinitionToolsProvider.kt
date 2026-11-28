@@ -44,7 +44,7 @@ private class InspectRunConfigurationTool : BaseRunTool() {
 
     override suspend fun body(arguments: JsonObject): McpToolCallResult {
         val project = currentProject() ?: return noProjectResult(INSPECT_TOOL_NAME)
-        val name = arguments.requiredString("configurationName") ?: return missingNameError()
+        val name = arguments.requiredString("runConfig") ?: return missingNameError()
         val settings = findSettingsByName(project, name) ?: return unknownConfiguration(project, name)
         val historyLimit = arguments.optionalInt("historyLimit", DEFAULT_HISTORY_LIMIT)
             .let { if (it <= 0) DEFAULT_HISTORY_LIMIT else it }
@@ -61,7 +61,7 @@ private class InspectRunConfigurationTool : BaseRunTool() {
         val typeKnown = settings.type.id != UNKNOWN_CONFIGURATION_TYPE_ID
         val ownLogs = listRunLogs(project, settings.name)
         val inspection = RunConfigurationInspection(
-            configurationName = settings.name,
+            runConfig = settings.name,
             typeId = if (typeKnown) settings.type.id else declaredType ?: settings.type.id,
             typeDisplayName = if (typeKnown) settings.type.displayName else "Unknown (plugin not installed)",
             typeKnown = typeKnown,
@@ -104,7 +104,7 @@ private class InspectRunConfigurationTool : BaseRunTool() {
         project: Project,
         steps: List<RunBeforeLaunchStep>,
     ): List<RunBeforeLaunchTask> = steps.map { step ->
-        val name = step.configurationName
+        val name = step.runConfig
         val runs = if (name.isNullOrBlank()) {
             emptyList()
         } else {
@@ -132,8 +132,8 @@ private class InspectRunConfigurationTool : BaseRunTool() {
         if (definition?.options?.get("EXECUTE_IN_TERMINAL") == "true") {
             add(
                 "This shell configuration runs inside the IDE terminal. The platform gives it no process " +
-                    "handle, so there is no log to capture and `stop_run_configuration` / " +
-                    "`rerun_run_configuration` cannot reach it. Use \"Execute in terminal\" = false to make " +
+                    "handle, so there is no log to capture and `stop_service` / `stop_job` / " +
+                    "`run_service` / `run_job` cannot reach it. Use \"Execute in terminal\" = false to make " +
                     "it manageable.",
             )
         }
@@ -159,7 +159,7 @@ private class InspectRunConfigurationTool : BaseRunTool() {
             // 摘要里直接带每步最近一次的退出码与日志路径：这是"上次构建成没成"的第一手答案，
             // 只给步骤名等于让 agent 再去读一遍 JSON。
             val parts = beforeRun.joinToString(", ") { task ->
-                val name = task.step.configurationName ?: task.step.taskKind ?: "?"
+                val name = task.step.runConfig ?: task.step.taskKind ?: "?"
                 val last = task.recentRuns.firstOrNull()
                 when {
                     last == null -> "$name (never ran)"
@@ -169,7 +169,7 @@ private class InspectRunConfigurationTool : BaseRunTool() {
             }
             ", ${beforeRun.size} before-launch step(s) [$parts]"
         }
-        return "${inspection.configurationName} (${inspection.typeDisplayName}): $storage, $runnable, " +
+        return "${inspection.runConfig} (${inspection.typeDisplayName}): $storage, $runnable, " +
             "${inspection.instances.size} live instance(s), ${inspection.history.size} earlier run(s)$beforeRunText."
     }
 }

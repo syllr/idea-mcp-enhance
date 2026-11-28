@@ -11,7 +11,7 @@ import java.util.concurrent.ConcurrentHashMap
  * 项目级工具环境：把 IDE 里配置的 SDK / runtime 变成一组环境变量，交给 OpenCode 的
  * `shell.hook("create.before")` 注入到它**自己的** shell 里。
  *
- * 这里只负责**采集**，不负责拼接调用方的 PATH ——  `get_project_env` 返回的 `PATH`
+ * 这里只负责**采集**，不负责拼接调用方的 PATH ——  `get_project_context` 返回的 `PATH`
  * 只包含这五个 provider 的 bin，由调用方前置拼到它原有的 PATH 前面。
  */
 

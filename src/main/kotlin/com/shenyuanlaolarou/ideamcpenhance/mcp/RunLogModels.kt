@@ -56,9 +56,9 @@ internal const val RUN_LOG_RETENTION_MS = 7L * 24 * 60 * 60 * 1000
  * 纯函数：同样的入参永远得到同样的键 —— 历史日志要跨进程、跨 IDE 会话被找到，
  * 键必须可重算，不能靠内存里的一张表。
  */
-internal fun runLogKey(projectPath: String, configurationName: String): String {
+internal fun runLogKey(projectPath: String, runConfig: String): String {
     val digest = MessageDigest.getInstance("SHA-256")
-    val bytes = digest.digest("$projectPath\u0000$configurationName".toByteArray(Charsets.UTF_8))
+    val bytes = digest.digest("$projectPath\u0000$runConfig".toByteArray(Charsets.UTF_8))
     return buildString {
         for (i in 0 until 8) {
             append(HEX[(bytes[i].toInt() and 0xFF) shr 4])

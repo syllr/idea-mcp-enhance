@@ -59,9 +59,9 @@ internal val inspectRunConfigurationDescriptor = McpToolDescriptor(
     """
     Show one run configuration in detail: settings, runnability, live instances and earlier run logs.
 
-    Read-only — run configurations are created and edited in the IDE, not through this tool. Use
-    `list_running_configurations` for the live index and this tool for options, environment,
-    before-launch steps, raw XML and history.
+    Read-only — run configurations are created and edited in the IDE (or as `.run/*.run.xml` files),
+    not through this tool. Use `list_running_services` / `list_running_jobs` for the live index and
+    this tool for options, environment, before-launch steps, raw XML and history.
 
     The name may carry a variant: `[os@]base[@env]` (`win@console-web` is the Windows variant,
     `console-web@testenv` is one environment); no prefix means macOS/Linux, no environment suffix
@@ -82,7 +82,7 @@ internal val inspectRunConfigurationDescriptor = McpToolDescriptor(
     "com.shenyuanlaolarou.ideamcpenhance.mcp.inspect_run_configuration",
     schema(
         properties = properties(
-            "configurationName" to property(
+            "runConfig" to property(
                 "string",
                 "Name of the run configuration to inspect.",
             ),
@@ -93,11 +93,11 @@ internal val inspectRunConfigurationDescriptor = McpToolDescriptor(
             ),
             "projectPath" to projectPathProperty(),
         ),
-        required = setOf("configurationName"),
+        required = setOf("runConfig"),
     ),
     schema(
         properties = properties(
-            "configurationName" to property("string", "Name of the run configuration."),
+            "runConfig" to property("string", "Name of the run configuration."),
             "type" to property("string", "Run configuration type id, e.g. ShConfigurationType."),
             "typeDisplayName" to property(
                 "string",
@@ -232,7 +232,7 @@ internal val inspectRunConfigurationDescriptor = McpToolDescriptor(
             "warnings" to WARNINGS_SCHEMA,
         ),
         required = setOf(
-            "configurationName",
+            "runConfig",
             "type",
             "typeDisplayName",
             "typeKnown",
