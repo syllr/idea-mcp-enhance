@@ -566,8 +566,6 @@ private class JobRun(
     val fullOutputPath: String?,
     val sessionId: String?,
 ) {
-    @Volatile var polls: Int = 0
-
     /** 结果已经交给模型：再传同一个 runID 必须拒绝，不能把退出码反复回放。 */
     @Volatile var reported: Boolean = false
     @Volatile var doneAt: Long? = null
@@ -676,7 +674,7 @@ private class RunJobTool : BaseRunTool() {
             project,
             settings,
             kind,
-            jobWaitMs = FIRST_WAIT_MS,
+            jobWaitMs = RUN_WAIT_MS,
         ).copy(stoppedInstances = stoppedInstances)
         if (report.result == RunTargetResult.FAILED) {
             val detail = beforeLaunchFailure(project, settings.name)
@@ -704,9 +702,10 @@ private class RunJobTool : BaseRunTool() {
             )
             jobRuns[run.runID] = run
             return McpToolCallResult.text(
-                "Ran \"${settings.name}\": still running after ${FIRST_WAIT_MS / 1000}s. " +
+                "Ran \"${settings.name}\": still running after ${RUN_WAIT_MS / 1000}s. " +
                     "runID: ${run.runID}. Call `run_job` again with this `runID` to wait for the exit code; " +
-                    "the plugin backs off on the server. Do not sleep and do not start it again.",
+                    "each call waits up to ${RUN_WAIT_MS / 1000}s and returns as soon as the process exits. " +
+                    "Do not sleep and do not start it again.",
                 report.copy(result = RunTargetResult.RUNNING, runId = run.runID).toJson(),
             )
         }
@@ -721,7 +720,7 @@ private class RunJobTool : BaseRunTool() {
     }
 
     /**
-     * 续查一个还在跑的 job。等待是**服务端**的事：500ms → 1s → 2s → 4s → 8s，一到终态就返回。
+     * 续查一个还在跑的 job。等待是**服务端**的事：等一个 60s 窗口，进程一退出就立刻返回。
      * 模型只需要拿到 runID 后马上再调一次，不要自己 sleep。
      */
     private suspend fun continueJob(
@@ -768,12 +767,10 @@ private class RunJobTool : BaseRunTool() {
             )
         }
 
-        val backoffMs = runBackoffMs(run.polls)
-        run.polls += 1
-        val exited = awaitProcessExit(handler, backoffMs)
+        val exited = awaitProcessExit(handler, RUN_WAIT_MS)
         if (!exited) {
             return McpToolCallResult.text(
-                "\"${settings.name}\" is still running after waiting ${backoffMs / 1000}s. " +
+                "\"${settings.name}\" is still running after waiting ${RUN_WAIT_MS / 1000}s. " +
                     "runID: $runID. Call `run_job` again with the same `runID`; " +
                     "do not sleep, do not start it again.",
                 RunTargetReport(
@@ -782,7 +779,7 @@ private class RunJobTool : BaseRunTool() {
                     result = RunTargetResult.RUNNING,
                     executionId = run.executionId,
                     runId = runID,
-                    waitedMs = backoffMs,
+                    waitedMs = RUN_WAIT_MS,
                 ).toJson(),
             )
         }
@@ -798,7 +795,7 @@ private class RunJobTool : BaseRunTool() {
             result = if (succeeded) RunTargetResult.STARTED else RunTargetResult.FAILED,
             executionId = run.executionId,
             runId = runID,
-            waitedMs = backoffMs,
+            waitedMs = RUN_WAIT_MS,
             sessionId = run.sessionId,
             fullOutputPath = run.fullOutputPath,
             exitCode = run.exitCode,

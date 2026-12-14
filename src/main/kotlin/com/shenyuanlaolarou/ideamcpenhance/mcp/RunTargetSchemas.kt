@@ -341,11 +341,10 @@ internal val runJobDescriptor = McpToolDescriptor(
     Run a one-shot job configuration (build, test, packaging, migration) and return its `exitCode`
     and the captured output.
 
-    The call waits at most ${FIRST_WAIT_MS / 1000}s. If the job is still running it returns `RUNNING` plus a
-    `runID`: call `run_job` again with the same `runConfig` and `runID` to keep waiting. The
-    plugin backs off on the server (500ms → 1s → 2s → 4s → 8s) and returns as soon as the job exits — do not
-    sleep, and do not start the job again. Once the result has been returned the same `runID` is
-    refused.
+    The call waits at most ${RUN_WAIT_MS / 1000}s. If the job is still running it returns `RUNNING` plus a
+    `runID`: call `run_job` again with the same `runConfig` and `runID` to keep waiting. Each call
+    waits up to ${RUN_WAIT_MS / 1000}s and returns as soon as the job exits — do not sleep, and do not
+    start the job again. Once the result has been returned the same `runID` is refused.
 
     If the same job is already running and no `runID` is passed, this tool does nothing and reports
     `ALREADY_RUNNING`; it never kills a running job unless `force: true`, which stops the running
@@ -392,11 +391,10 @@ internal val runDockerDescriptor = McpToolDescriptor(
 
     A deployment creates **no Run content** (no process id, exit code or local log), and it cannot
     be cancelled: there is no reliable way to abort a running compose build/`up`. So instead of a
-    `force` switch, the call waits at most ${FIRST_WAIT_MS / 1000}s and then returns `DEPLOYING` plus a `runID`.
-    Call `run_docker` again with the same `runConfig` and `runID` to keep waiting. The plugin
-    backs off on the server (500ms → 1s → 2s → 4s → 8s) and returns as soon as the deployment ends — do not
-    sleep, and do not start a second deployment. Once the result has been returned the same `runID`
-    is refused.
+    `force` switch, the call waits at most ${RUN_WAIT_MS / 1000}s and then returns `DEPLOYING` plus a `runID`.
+    Call `run_docker` again with the same `runConfig` and `runID` to keep waiting. Each call waits
+    up to ${RUN_WAIT_MS / 1000}s and returns as soon as the deployment ends — do not sleep, and do not
+    start a second deployment. Once the result has been returned the same `runID` is refused.
 
     Pass `services` to deploy only part of a compose project for this call (for example
     `["web", "sleeper"]`): the override is applied to a **copy** of the deployment configuration and

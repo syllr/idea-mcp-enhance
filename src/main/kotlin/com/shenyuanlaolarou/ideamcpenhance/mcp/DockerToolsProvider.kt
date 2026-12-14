@@ -76,6 +76,13 @@ private val DOCKER_RETRY_DELAYS = longArrayOf(500, 1_000, 2_000)
 /** 输出（去掉 spinner / 秒数后）多久没变化算停滞。冷构建里单个 RUN 也可能安静很久，给足 10 分钟。 */
 private const val DOCKER_STALL_MS = 600_000L
 
+/**
+ * 等「另一个调用正在触发部署」这把锁的上限。
+ *
+ * 触发本身很快，等的是锁不是部署，所以不跟 `RUN_WAIT_MS` 走：真撞上卡死的触发要尽快如实报错。
+ */
+private const val TRIGGER_LOCK_WAIT_MS = 15_000L
+
 /** 把进度里的易变部分去掉，只留“做什么”；用于判断是否真的有新进展。 */
 private fun progressSignature(text: String): String =
     text.replace(Regex("\\d+(?:\\.\\d+)?s"), "")
@@ -129,7 +136,6 @@ private class DockerRun(
     val build: Boolean? = null,
 ) {
     val startedAt: Long = System.currentTimeMillis()
-    @Volatile var polls: Int = 0
 
     /** 结果已经交给模型：再传同一个 runID 必须拒绝，不能把终态反复回放。 */
     @Volatile var reported: Boolean = false
@@ -674,7 +680,8 @@ private class DockerRunTool : BaseRunTool() {
 
         val lock = dockerDeploymentLocks.computeIfAbsent(key) { Mutex() }
         // 只等「另一个调用正在触发」这一段；触发本身很快，等不到就如实说还没开始。
-        val acquired = withTimeoutOrNull(FIRST_WAIT_MS) {
+        // 这里等的是**触发**，不是部署，所以窗口跟 RUN_WAIT_MS 无关。
+        val acquired = withTimeoutOrNull(TRIGGER_LOCK_WAIT_MS) {
             lock.lock()
             true
         } ?: false
@@ -834,7 +841,7 @@ private class DockerRunTool : BaseRunTool() {
         // 必须在部署开始后立刻接管：终端管道结束后会被 cancel，晚一步就只能拿到 exit code。
         run.capture = startDockerCapture(deferred)
 
-        return when (val wait = waitDockerRun(deferred, FIRST_WAIT_MS)) {
+        return when (val wait = waitDockerRun(deferred, RUN_WAIT_MS)) {
             DockerWait.Running -> {
                 val output = runningOutput(run)
                 if (run.stalled()) {
@@ -855,7 +862,8 @@ private class DockerRunTool : BaseRunTool() {
                     "\"${settings.name}\" (" +
                         (run.target?.describe() ?: "docker") +
                         ") is deploying (runID: ${run.runID}). Call `run_docker` again with this " +
-                        "`runID` to wait for the result; the plugin backs off on the server. " +
+                        "`runID` to wait for the result; each call waits up to " +
+                        "${RUN_WAIT_MS / 1000}s and returns as soon as the deployment ends. " +
                         "Do not sleep and do not start a second deployment." +
                         (output?.let { "\n\nDeployment output so far (tail):\n$it" } ?: ""),
                     dockerReport(project, settings, RunTargetResult.DEPLOYING, run, output = output.orEmpty()).toDockerJson(),
@@ -901,9 +909,7 @@ private class DockerRunTool : BaseRunTool() {
             )
         }
 
-        val backoffMs = runBackoffMs(run.polls)
-        run.polls += 1
-        return when (val wait = waitDockerRun(run.deferred, backoffMs)) {
+        return when (val wait = waitDockerRun(run.deferred, RUN_WAIT_MS)) {
             DockerWait.Running -> {
                 val output = runningOutput(run)
                 if (run.stalled()) {
@@ -923,7 +929,7 @@ private class DockerRunTool : BaseRunTool() {
                 McpToolCallResult.text(
                     "Deployment of \"${settings.name}\" (" +
                         (run.target?.describe() ?: "docker") +
-                        ") is still in progress after waiting ${backoffMs / 1000}s " +
+                        ") is still in progress after waiting ${RUN_WAIT_MS / 1000}s " +
                         "(runID: $runID). Call `run_docker` again with the same `runID`; do not sleep, " +
                         "do not start another deployment." +
                         (output?.let { "\n\nDeployment output so far (tail):\n$it" } ?: ""),

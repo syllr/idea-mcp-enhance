@@ -20,7 +20,7 @@ prompt 那一半不联网、不起进程、不读配置文件；MCP 那一半只
 - 目标平台 **2026.3**（build 263.7307.200）：`pluginSinceBuild=263`、`pluginUntilBuild=263.*`。
   内置 MCP Server 的 `McpToolDescriptor` / `McpToolCategory` 构造器在 263 加了字段，与 262 二进制不兼容，
   所以这一版只支持 2026.3
-- **当前 0.1.16 面向 2026.3**（0.1.9 是 2026.2 的旧版本，已不再更新）。
+- **当前 0.1.22 面向 2026.3**（0.1.9 是 2026.2 的旧版本，已不再更新）。
   发布前必须在 `CHANGELOG.md` 与 `CHANGELOG.en.md` 各补一段当前版本；缺英文段会让构建失败
 - **IDEA Community 在 2026.2 已停发**（`ideaIC:2026.2.3` 不存在），只能用 `intellijIdea(...)` 拉 Ultimate
 - 运行时依赖：**无第三方库** —— 只用 IntelliJ Platform API + 内置 `com.intellij.mcpServer` + 平台自带的
@@ -320,8 +320,8 @@ unzip -l build/distributions/idea-mcp-enhance-*.zip
 - **平台可能为「这个配置能不能跑」弹模态框，永久卡死 EDT** ⇒ 工具侧必须主动判断「现在是不是有模态对话框在等用户」
 - **`run_service` 的"结果未知"**：`started` / `runningAfter` 为 `null`（不知道）—— 别把 `null` 和 `false` 混起来。
   service 的**正常**返回就是 `triggered = true` + `started = null`，这不是异常。
-- **`run_job` / `run_docker` 没在 15s 内结束时返回 `RUNNING` / `DEPLOYING` + `runID`** —— 这是正常结果，
-  调用方立刻带同一个 `runID` 再调；插件自己按 2s → 4s → 8s 退避
+- **`run_job` / `run_docker` 没在 60s 内结束时返回 `RUNNING` / `DEPLOYING` + `runID`** —— 这是正常结果，
+  调用方立刻带同一个 `runID` 再调；每次调用都等一个 60s 窗口，进程一结束就早醒返回，续查**不做阶梯退避**
 - **`stop` 必须处理「启动在飞」**（`rerun` 异步提交后进程可能还没挂上）—— 报「没在跑」是假话
 - **克隆 = 读源文件改名** —— 只换 `<configuration>` 里的 `name`，不动 `run_configuration_name`；源不在 `.run/` 必须拒绝
 - **Marketplace 新插件 id 的首个版本必须网页手动上传**，之后 `publishPlugin` 才能推新版本

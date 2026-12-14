@@ -15,6 +15,17 @@
 
 ## [Unreleased]
 
+## [0.1.22] - 2026-12-14
+
+### Changed
+
+- **Long-running waits now use one fixed 60s window; the continuation backoff is gone.**
+  `run_job` / `run_docker` wait at most 60s on the first call *and* on every continuation
+  (previously "15s first call + 500ms → 1s → 2s → 4s → 8s ladder"). The window wakes early
+  (`deferred.await()` / polling `isProcessTerminated`), so it returns the moment the process exits —
+  the ladder only added extra calls and saved no time. This matches `remote_shell`'s
+  "fixed window, return on exit" contract.
+
 ### Fixed
 
 - Deployment sync now writes immediately through `SaveAndSyncHandler`, so `webServers.xml` /

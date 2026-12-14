@@ -5,21 +5,22 @@ import java.util.UUID
 /**
  * 长任务的「句柄」约定，与 `remote_shell` 的 runID 完全一致。
  *
- * 为什么不在工具里一直等到结束：一次 IDE 工具调用最多只能占用 MCP 请求那么久，
- * 而 job / docker 部署可能跑几分钟甚至更久。把等待切成「第一次等一小段 → 交出 runID →
- * 模型拿到就立刻再调」，既不会撞上请求上限，也不要求模型自己 sleep 或轮询。
+ * 为什么不在工具里一直等到结束：job / docker 部署可能跑几分钟甚至更久，
+ * 把等待切成「等一个窗口 → 交出 runID → 模型拿到就立刻再调」，
+ * 既不要求模型自己 sleep 或轮询，也不会让一次调用悬到天荒地老。
  *
- * 退避是**服务端**的事：续查时插件自己等 500ms → 1s → 2s → 4s → 8s（上限 8s），模型只需要马上再调一次。
+ * 每个窗口都是 `RUN_WAIT_MS`，而且窗口内是**早醒**的（`deferred.await()` /
+ * 轮询 `isProcessTerminated`）：命令跑完就立刻返回，不会傻等满窗口。
+ * 所以续查**不做退避**——窗口大小不影响短任务的返回时间，阶梯式加长只会多几次调用。
  */
 
-/** 第一次等待的上限：超过就转成 runID。与 `remote_shell` 的 FIRST_WAIT_MS 对齐。 */
-internal const val FIRST_WAIT_MS = 15_000L
-
-/** 续查时的服务端退避：500ms → 1s → 2s → 4s → 8s，之后固定 8s。 */
-internal val RUN_BACKOFF_MS = longArrayOf(500, 1_000, 2_000, 4_000, 8_000)
-
-internal fun runBackoffMs(polls: Int): Long =
-    RUN_BACKOFF_MS[polls.coerceIn(0, RUN_BACKOFF_MS.size - 1)]
+/**
+ * 一次工具调用的等待窗口。首次调用和续查用同一个值。
+ *
+ * 60s 是纯手感数字：客户端挂了 SSE 流时实测 300 秒的调用都能正常返回
+ * （见 AGENTS.md），所以真正的约束是「IDE 卡死时多久才发现」，不是 60s 本身。
+ */
+internal const val RUN_WAIT_MS = 60_000L
 
 /** 已结束的 run 保留多久：够一次迟到的续查取结果，又不至于无限堆积。 */
 internal const val RUN_KEEP_MS = 5 * 60 * 1000L

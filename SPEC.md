@@ -179,9 +179,11 @@ diagnostics:
 
 ### 3.4 runID 协议（`run_job` / `run_docker` 共用，HARD CONTRACT）
 
-- 第一次调用 MUST 最多等 **15s**；没到终态 MUST 返回 `RUNNING`（job）/ `DEPLOYING`（docker）+ `runID`，
+- 第一次调用 MUST 最多等 **60s**；没到终态 MUST 返回 `RUNNING`（job）/ `DEPLOYING`（docker）+ `runID`，
   并在文本里要求调用方**立刻再调同一个工具**并带上该 `runID`
-- 续等 MUST 由**插件侧**退避：第 1 次 2s、第 2 次 4s、之后每次 8s（上限 8s）；调用方 MUST NOT sleep
+- 续等 MUST 由**插件侧**等一个 **60s** 窗口（与第一次同一个常量 `RUN_WAIT_MS`），窗口内 MUST 早醒
+  （`deferred.await()` / 轮询 `isProcessTerminated`），进程一结束立刻返回；调用方 MUST NOT sleep
+- 续等 MUST NOT 做阶梯式退避：窗口大小不影响短任务的返回时间，阶梯只会多几次调用
 - 终态一旦返回，该 `runID` MUST 标记为已上报；再传同一个 `runID` MUST 明确拒绝，而不是重复回放结果
 - 已上报 / 已结束的 run MUST 保留 5 分钟（供迟到的续查取结果），之后淘汰
 - `run_docker` 的续等 MUST 复用同一个部署对象（`DockerDeferredRuntime`），MUST NOT 重跑部署

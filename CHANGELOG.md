@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [0.1.22] - 2026-12-14
+
+### Changed
+
+- **长任务等待改成固定 60s 窗口，取消续查退避**：`run_job` / `run_docker` 的首次调用与续查都最多等 60s
+  （原来是「首次 15s + 续查 500ms → 1s → 2s → 4s → 8s 阶梯」）。窗口内是**早醒**的
+  （`deferred.await()` / 轮询 `isProcessTerminated`），进程一结束就立刻返回 —— 所以阶梯只多花几次调用、
+  一秒都不省。与 `remote_shell` 的口径统一成「固定窗口 + 结束即返回」。
+
 ### 修复
 
 - Deployment 同步改完立即落盘（`SaveAndSyncHandler`），不再等 IDE 关闭。
