@@ -4,15 +4,12 @@ import com.intellij.mcpserver.McpTool
 import com.intellij.mcpserver.McpToolCallResult
 import com.intellij.mcpserver.McpToolDescriptor
 import com.intellij.mcpserver.McpToolsProvider
-import com.intellij.mcpserver.projectOrNull
-import com.intellij.openapi.project.Project
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlin.coroutines.coroutineContext
 
 /**
  * Deployment 的**写**通道：`hosts.json` → IDE 的 Deployment 面板。
@@ -39,29 +36,18 @@ class DeploymentToolsProvider : McpToolsProvider {
  * 与 `BaseRunTool` 同样的理由：MCP 工具把异常抛出去，agent 拿到的是不可读的失败；
  * 统一转成 [McpToolCallResult.error]，让失败至少是可读的结构化结果。
  */
-internal abstract class BaseDeploymentTool : McpTool {
+internal abstract class BaseDeploymentTool : BaseMcpTool() {
 
-    // 参数名与父接口保持一致（`McpTool.call(args)`），避免具名实参调用时对不上。
-    final override suspend fun call(args: JsonObject): McpToolCallResult = try {
-        body(args)
-    } catch (e: DeploymentConfigException) {
+    override fun exceptionResult(error: Throwable): McpToolCallResult = when (error) {
         // 配置问题得让调用方转给用户去改，不能包成 internal_error。
-        McpToolCallResult.error("[deployment_config_incomplete] ${e.message}", null)
-    } catch (e: TransferStillRunningException) {
+        is DeploymentConfigException -> McpToolCallResult.error("[deployment_config_incomplete] ${error.message}", null)
         // force 没能把旧传输停下来：旧传输仍在写远端，不能再起一条。
-        McpToolCallResult.error("[transfer_busy] ${e.message}", null)
-    } catch (e: Throwable) {
-        val detail = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName
-        McpToolCallResult.error("Tool ${descriptor.name} failed: $detail", null)
+        is TransferStillRunningException -> McpToolCallResult.error("[transfer_busy] ${error.message}", null)
+        else -> {
+            val detail = error.message?.takeIf { it.isNotBlank() } ?: error::class.java.simpleName
+            McpToolCallResult.error("Tool ${descriptor.name} failed: $detail", null)
+        }
     }
-
-    protected abstract suspend fun body(arguments: JsonObject): McpToolCallResult
-
-    /** 取当前 MCP 调用所属的项目。项目被关掉 / 会话没有绑定项目时返回 null。 */
-    internal suspend fun currentProject(): Project? = coroutineContext.projectOrNull
-
-    internal fun invalidArgument(message: String): McpToolCallResult =
-        McpToolCallResult.error("[invalid_argument] $message", null)
 }
 
 // ---------------------------------------------------------------------------

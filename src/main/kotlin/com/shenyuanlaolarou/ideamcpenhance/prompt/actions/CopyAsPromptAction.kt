@@ -11,7 +11,7 @@ import com.shenyuanlaolarou.ideamcpenhance.prompt.format.formatAsPrompt
 /**
  * 把编辑器选区复制为 prompt：`location:<路径>:<行号>` + 代码围栏 + 选中内容。
  *
- * 输出格式契约见 `SPEC.md §1`（改动必须同步 `PromptFormatTest`）。
+ * 输出格式契约由 `prompt/format/PromptFormat.kt` 实现（改动必须同步 `PromptFormatTest`）。
  */
 class CopyAsPromptAction : AnAction() {
 

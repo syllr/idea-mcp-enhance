@@ -17,7 +17,7 @@ JetBrains 2026.3 内置的 MCP Server（`com.intellij.mcpServer`）已经提供�
 | ---------- | --------- | --------------- | ------ |
 | 运行       | ✓         | ✓               | —      |
 | 停止       | ✓         | ✗               | ✓      |
-| 重启 Rerun | ✓         | ✗               | ✓      |
+| 重启       | ✓         | ✗               | ✓      |
 | 运行状态   | ✓         | ✗               | ✓      |
 
 缺了"停止"，"重启"就只能是 stop + start 两步拼出来；而内置的 `execute_run_configuration` 每次调用都是**无脑 spawn 一个新进程**——同一个配置连调两次会起两个实例，端口从 5173 漂到 5174，IDEA 那边的 Run 窗口标签页还显示着第一次那个"在跑"的实例，状态完全对不上。
@@ -82,7 +82,8 @@ sshd-session[...]: Disconnecting ... server_input_channel_req: unknown channel 6
 正在跑的部署 job 不会因此结束，配置会一直被单飞挡住。所以部署路径只做**复用**，不做重连：
 
 - `RemoteServer` 实例按 `(项目, server 名)` 缓存；
-- 已经有 `server runtime` 就直接用（`getServerRuntime`），不再 `getOrCreateConnection` 建新连接；
+- 部署与模型查询都经缓存的 `RemoteServer` 调 `getOrCreateConnection(server)` 复用已有连接；
+- 模型查询与部署触发共用一把锁，避免并发新开 CLI / SSH channel；
 - 每次部署前后不会去 disconnect / reconnect。
 
 如果长会话里仍然遇到 `no more sessions`，把远端 sshd 的 `MaxSessions` 调大（例如 100）即可。
@@ -94,7 +95,7 @@ sshd-session[...]: Disconnecting ... server_input_channel_req: unknown channel 6
 | 工具                  | 调用方                                        | 作用                                                                                              |
 | --------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | `get_project_context` | 探活 / shell 注入 / `remote_shell` / 部署对账  | 项目路径、SDK 环境、SSH 配置与凭据、Deployment 映射、配置问题（每次全量，无状态） |
-| `sync_deployments`    | 部署同步                                      | 按 `hosts.json` 创建 / 更新 IDE 的 Deployment 条目                                                |
+| `sync_deployments`    | 部署同步                                      | 按调用方传入的部署配置创建 / 更新 IDE 的 Deployment 条目                                          |
 | `upload_deployment`   | `remote_upload`                               | 上传到 deployment 并等到传完；同一 deployment 单飞，`force: true` 取消旧的并替换                     |
 | `download_deployment` | `remote_download`                             | 从 deployment 下载并等到传完；单飞 / `force` 规则相同                                             |
 
@@ -119,7 +120,7 @@ MCP 客户端配置（与 IDE 官方文档一致）：
 
 - **语言无关** —— 走 IDE 的 `ProcessHandler`；任何语言、任意端口都适用
 - **不改项目** —— 用户的 `package.json` / `pom.xml` / 启动命令一个字都不用动
-- **显式** —— 不做任何隐藏操作；`stop` / `rerun` 都是用户或 agent 明确调用才执行
+- **显式** —— 不做任何隐藏操作；`run_*` / `stop_*` / `restart_service` 都是用户或 agent 明确调用才执行
 
 ## Copy as Prompt
 
@@ -162,9 +163,9 @@ diagnostics:
 
 ## 配置
 
-**没有自己的配置文件。** 插件不读取环境变量；远端相关能力会读项目里的
-`.opencode/remote-shell/hosts.json` 与 `.run/*.run.xml`（通过 IDE 的 run configuration 机制），
-`sync_deployments` 会改写 IDE 的 Deployment 配置。MCP 工具的开关跟随 IDE 内置 MCP Server 的设置。
+**没有自己的配置文件。** 插件不读取环境变量；`inspect_run_configuration` 会通过 IDE 的 run configuration 机制读取
+`.run/*.run.xml`，`sync_deployments` 接收调用方传入的部署配置并改写 IDE 的 Deployment 配置
+（`hosts.json` 由 `opencode-idea` 侧读取和维护）。MCP 工具的开关跟随 IDE 内置 MCP Server 的设置。
 
 ## 故障排除
 
@@ -181,9 +182,9 @@ diagnostics:
 - `get_project_context` / `sync_deployments` / `upload_deployment` / `download_deployment` 是隐藏的数据通道，本来就不会出现在模型工具表里
 - Deployment 相关工具需要 Ultimate 的 FTP/SFTP 支持
 
-**问题：`stop_service` / `stop_job` 报"找不到运行中的实例"**
+**问题：`stop_service` / `stop_job` 说"is not running; nothing to stop."**
 
-- 该配置确实没在跑。要启动就用对应的 `run_service` / `run_job`，它们不会替你去停别的实例
+- 这是幂等成功结果，不是错误：该配置当前确实没有在跑的实例。要启动就用对应的 `run_service` / `run_job`，它们不会替你去停别的实例
 
 **问题：诊断只列出了部分问题 / 少了几条**
 
@@ -198,7 +199,7 @@ diagnostics:
 ./gradlew buildPlugin              # 构建插件 zip
 ```
 
-目录结构、强制约束与平台 API 踩坑见 [`AGENTS.md`](./AGENTS.md)；行为契约见 [`SPEC.md`](./SPEC.md)；架构与关键决策见 [`DESIGN.md`](./DESIGN.md)。
+目录结构、强制约束与平台 API 踩坑见 [`AGENTS.md`](./AGENTS.md)。
 
 ## 兼容性
 

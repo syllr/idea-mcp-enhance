@@ -29,7 +29,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # PromptFormatTest（纯函数契约）+ EditorDiagnosticsTest（平台集成）
+      # 全部纯函数契约测试（EditorDiagnosticsTest 仍 @Ignore）
       - name: Run tests
         run: ./gradlew test
 

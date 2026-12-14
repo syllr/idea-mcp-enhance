@@ -7,7 +7,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -20,6 +19,10 @@ import org.junit.Test
 class RunLifecycleSchemaTest {
 
     private fun tools() = RunTargetToolsProvider().getTools() + DockerToolsProvider().getTools()
+
+    private fun allTools() = tools() +
+        RunConfigDefinitionToolsProvider().getTools() +
+        SessionContextToolsProvider().getTools()
 
     private fun toolByName(name: String) = tools().first { it.descriptor.name == name }
 
@@ -42,6 +45,26 @@ class RunLifecycleSchemaTest {
         "list_docker_configs",
         "list_compose_projects",
     )
+
+    @Test
+    fun `全部 provider 的工具名互不相同且都声明 projectPath 与输出 schema`() {
+        val all = allTools()
+        val names = all.map { it.descriptor.name }
+        assertEquals("全部工具名重复: $names", names.size, names.toSet().size)
+        for (tool in all) {
+            assertTrue(
+                "${tool.descriptor.name} 未声明 projectPath",
+                tool.descriptor.inputSchema.propertiesSchema.containsKey("projectPath"),
+            )
+            assertTrue(
+                "${tool.descriptor.name} 不应把 projectPath 放进 required",
+                !tool.descriptor.inputSchema.requiredProperties.contains("projectPath"),
+            )
+            val output = tool.descriptor.outputSchema
+            assertTrue("${tool.descriptor.name} 缺少 outputSchema", output != null)
+            assertTrue("${tool.descriptor.name} 的 outputSchema 没有属性", output!!.propertiesSchema.isNotEmpty())
+        }
+    }
 
     @Test
     fun `provider 按运行形态暴露单一职责的工具`() {
@@ -169,5 +192,32 @@ class RunLifecycleSchemaTest {
         val output = toolByName("run_job").descriptor.outputSchema!!.propertiesSchema
         assertEquals(listOf("integer", "null"), typesOf(output, "exitCode"))
         assertEquals(listOf("boolean", "null"), typesOf(output, "started"))
+    }
+
+    @Test
+    fun `stop 输出 schema 与实际 JSON 的键一致`() {
+        val output = toolByName("stop_service").descriptor.outputSchema!!
+        val json = StopReport(
+            runConfig = "console-web",
+            kind = RunTargetKind.SERVICE,
+            matchedInstances = 1,
+            requestedStops = 1,
+            forcedKills = 0,
+            timedOut = false,
+            instances = emptyList(),
+            warnings = emptyList(),
+        ).toJson()
+        assertEquals(output.propertiesSchema.keys, json.keys)
+        assertTrue(output.requiredProperties.all { json.containsKey(it) })
+    }
+
+    @Test
+    fun `list_running_services 与 list_running_jobs 的输出 schema 用各自的顶层键`() {
+        val services = toolByName("list_running_services").descriptor.outputSchema!!
+        val jobs = toolByName("list_running_jobs").descriptor.outputSchema!!
+        assertEquals(setOf("services"), services.propertiesSchema.keys)
+        assertEquals(setOf("services"), services.requiredProperties)
+        assertEquals(setOf("jobs"), jobs.propertiesSchema.keys)
+        assertEquals(setOf("jobs"), jobs.requiredProperties)
     }
 }

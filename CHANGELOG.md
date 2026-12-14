@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+## [0.1.23] - 2026-12-14
+
+### Removed
+
+- 移除把内置 JetBrains AI「Agent Sessions」（`air.threads`）默认停靠到右栏的默认布局扩展。
+- 移除已过期的 `SPEC.md` / `DESIGN.md`，项目文档收敛为 `AGENTS.md` + `README.md`。
+
+### Changed
+
+- **修复契约不一致**：`stop_service` / `stop_job` 输出补 `kind` 并在 schema 中补 `allTerminated`；
+  `list_running_services` / `list_running_jobs` 的输出 schema 改用各自的顶层键；`ALREADY_RUNNING` 不再虚报 `triggered` / `started`。
+- **清理历史残留**：删除已移除的配置写工具与旧 rerun 工具留下的死代码、重复实现与过期注释；
+  收敛工具异常兜底基类、Docker 等待/日志反射逻辑与远端路径拼接；拆分过大的 RunTarget / Docker / RunConfigAccess 文件，
+  优化日志目录扫描与缓冲写、Docker 输出捕获和 `sync_deployments` 的 EDT 切换；移除未使用的 Gradle 插件依赖并消除编译警告。
+
 ## [0.1.22] - 2026-12-14
 
 ### Changed

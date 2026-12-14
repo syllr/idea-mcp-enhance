@@ -27,7 +27,7 @@ package com.shenyuanlaolarou.ideamcpenhance.mcp
  * ## 缺省是 job，需要标记的是 server
  *
  * 忘标记的代价不对称：job 误判成 server 只是少等一次（agent 再查 `inspect` 的
- * `history[].exitCode` 即可）；server 误判成 job 则会白等满 300 秒预算。
+ * `history[].exitCode` 即可）；server 误判成 job 会白等满一个 60s 等待窗口。
  * 两者都会返回，但「默认 job」让「要结果」这个主诉求永远成立。
  *
  * 所以变量本身也只声明**例外的那一边**：`IDEA_MCP_ENHANCE_SERVER_RUN_CONFIG`。

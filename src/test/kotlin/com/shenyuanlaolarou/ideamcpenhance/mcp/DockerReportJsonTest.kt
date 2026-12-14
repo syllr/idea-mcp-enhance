@@ -19,9 +19,8 @@ class DockerReportJsonTest {
         composeServices: List<ComposeServiceState> = emptyList(),
         output: String = "",
         build: Boolean? = null,
-    ) = RunTargetReport(
+    ) = DockerRunReport(
         runConfig = "ubuntu",
-        kind = RunTargetKind.DOCKER,
         result = result,
         composeServices = composeServices,
         output = output,
@@ -30,7 +29,7 @@ class DockerReportJsonTest {
 
     @Test
     fun `部署中的返回只含已知字段`() {
-        val json = report(RunTargetResult.DEPLOYING).toDockerJson()
+        val json = report(RunTargetResult.DEPLOYING).toJson()
         assertEquals(setOf("runConfig", "kind", "result", "services"), json.keys)
     }
 
@@ -43,7 +42,7 @@ class DockerReportJsonTest {
             ),
             output = "Deployment output (tail)",
             build = false,
-        ).toDockerJson()
+        ).toJson()
 
         val service = json["composeServices"]!!.jsonArray.single().jsonObject
         assertEquals("provision", service["name"]!!.jsonPrimitive.content)
@@ -55,5 +54,13 @@ class DockerReportJsonTest {
         assertTrue(json.containsKey("output"))
         assertFalse(json.containsKey("instances"))
         assertEquals(false, json["build"]!!.jsonPrimitive.boolean)
+    }
+
+    @Test
+    fun `run_docker 输出 schema 与实际 JSON 的键一致`() {
+        val schema = runDockerDescriptor.outputSchema!!
+        val json = report(RunTargetResult.DEPLOYING).toJson()
+        assertTrue(json.keys.all { it in schema.propertiesSchema.keys })
+        assertTrue(schema.requiredProperties.all { json.containsKey(it) })
     }
 }

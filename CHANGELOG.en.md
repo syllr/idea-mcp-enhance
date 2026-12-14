@@ -15,6 +15,22 @@
 
 ## [Unreleased]
 
+## [0.1.23] - 2026-12-14
+
+### Removed
+
+- Removed the default tool window layout extension that docked JetBrains AI's "Agent Sessions" (`air.threads`) tool window on the right by default.
+- Removed the outdated `SPEC.md` and `DESIGN.md`; project documentation is now `AGENTS.md` + `README.md`.
+
+### Changed
+
+- **Contract fixes**: `stop_service` / `stop_job` output now carries `kind` and the schema declares `allTerminated`;
+  `list_running_services` / `list_running_jobs` output schemas use their own top-level keys; `ALREADY_RUNNING` no longer reports `triggered` / `started`.
+- **Cleanup**: removed dead code left by the removed configuration-write and legacy rerun tools, converged shared tool
+  error handling, Docker wait/log reflection and remote path joining, split the oversized RunTarget / Docker / RunConfigAccess files,
+  optimized log directory scanning and buffered writes, Docker output capture and `sync_deployments` EDT switching,
+  dropped unused Gradle plugin dependencies and fixed compiler warnings.
+
 ## [0.1.22] - 2026-12-14
 
 ### Changed

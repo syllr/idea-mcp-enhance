@@ -35,7 +35,7 @@ import com.intellij.openapi.util.Key
  * 所以三条来源都能被盖上戳。
  *
  * 状态挂在平台自己的对象上（不建"executionId → 名字"的内存表），因此**没有本插件侧的全局可变状态**；
- * 进程结束后 [ProcessHandler] 仍是同一个实例，戳照样能读到——`stop` / `rerun` 报告里"已结束实例的退出码"
+ * 进程结束后 [ProcessHandler] 仍是同一个实例，戳照样能读到——`stop_*` 等报告里"已结束实例的退出码"
  * 就是靠这一点。
  *
  * ## 覆盖范围

@@ -1,43 +1,30 @@
 package com.shenyuanlaolarou.ideamcpenhance.mcp
 
 import com.intellij.execution.RunnerAndConfigurationSettings
-import com.intellij.mcpserver.McpTool
 import com.intellij.mcpserver.McpToolCallResult
-import com.intellij.mcpserver.projectOrNull
 import com.intellij.openapi.project.Project
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import kotlin.coroutines.coroutineContext
 
 /**
- * 工具共用的骨架：兜住异常 → 跑具体逻辑。
+ * Run Lifecycle 工具共用的骨架：兜住异常 → 跑具体逻辑。
  *
  * 统一在这里捕获是刻意的：MCP 工具把异常抛出去，agent 拿到的是不可读的失败，而不是结构化错误。
- * 一律转成 `McpToolCallResult.error(...)`，`structuredContent` 里保留同样的信息。
- *
- * 包内可见：`inspect_run_configuration` 与新的 run/stop/status 工具都复用它。
+ * 一律转成 `McpToolCallResult.error(...)`。
  */
-internal abstract class BaseRunTool : McpTool {
+internal abstract class BaseRunTool : BaseMcpTool() {
 
-    // 参数名与父接口保持一致（`McpTool.call(args)`），避免具名实参调用时对不上。
-    final override suspend fun call(args: JsonObject): McpToolCallResult = try {
-        body(args)
-    } catch (e: Throwable) {
-        val detail = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName
-        errorResult("Tool ${descriptor.name} failed: $detail")
+    override fun exceptionResult(error: Throwable): McpToolCallResult {
+        val detail = error.message?.takeIf { it.isNotBlank() } ?: error::class.java.simpleName
+        return errorResult("Tool ${descriptor.name} failed: $detail")
     }
 
-    protected abstract suspend fun body(arguments: JsonObject): McpToolCallResult
-
-    protected fun errorResult(message: String, structured: JsonObject? = null): McpToolCallResult =
+    internal fun errorResult(message: String, structured: JsonObject? = null): McpToolCallResult =
         McpToolCallResult.error(message, structured)
 
-    /** 取当前 MCP 调用所属的项目。项目被关掉 / 会话没有绑定项目时返回 null。 */
-    protected suspend fun currentProject(): Project? = coroutineContext.projectOrNull
-
     /** `runConfig` 缺失时统一的错误返回。 */
-    protected fun missingNameError(): McpToolCallResult =
+    internal fun missingNameError(): McpToolCallResult =
         errorResult(
             "Missing required argument `runConfig`.",
             buildJsonObject { put("argument", "runConfig") },
@@ -49,13 +36,42 @@ internal abstract class BaseRunTool : McpTool {
      * 把候选名一并返回是刻意的：agent 拿到"没找到"却不知道有哪些候选，就只能反复瞎猜配置名；
      * 给出候选能把重试收敛到一次。
      */
-    protected fun unknownConfiguration(project: Project, requestedName: String): McpToolCallResult {
+    internal fun unknownConfiguration(project: Project, requestedName: String): McpToolCallResult {
         val report = UnknownConfigurationReport(requestedName, availableConfigurationNames(project))
         return McpToolCallResult.error(report.message, report.toJson())
     }
 
-    protected fun noProjectResult(toolName: String): McpToolCallResult =
+    internal fun noProjectResult(toolName: String): McpToolCallResult =
         McpToolCallResult.error("$toolName: no project is bound to this MCP session.", null)
+
+    /**
+     * 所有按配置名定位的 run 工具共用的参数解析：项目 → 配置名 → 配置 → 形态校验。
+     * `expectedKind` 传 null 时不校验形态（供 `docker_status` 等只检查类型 id 的工具使用）。
+     */
+    internal suspend fun lookupTarget(
+        arguments: JsonObject,
+        expectedKind: RunTargetKind?,
+    ): TargetLookup {
+        val project = currentProject() ?: return TargetLookup.Failed(noProjectResult(descriptor.name))
+        val name = arguments.requiredString("runConfig") ?: return TargetLookup.Failed(missingNameError())
+        val settings = findSettingsByName(project, name) ?: return TargetLookup.Failed(unknownConfiguration(project, name))
+        val kind = targetKindOf(project, settings)
+        if (expectedKind != null) {
+            kindMismatch(settings, kind, expectedKind)?.let { return TargetLookup.Failed(errorResult(it)) }
+        }
+        return TargetLookup.Found(ResolvedTarget(project, settings, kind))
+    }
+}
+
+internal data class ResolvedTarget(
+    val project: Project,
+    val settings: RunnerAndConfigurationSettings,
+    val kind: RunTargetKind,
+)
+
+internal sealed interface TargetLookup {
+    data class Found(val target: ResolvedTarget) : TargetLookup
+    data class Failed(val result: McpToolCallResult) : TargetLookup
 }
 
 /**

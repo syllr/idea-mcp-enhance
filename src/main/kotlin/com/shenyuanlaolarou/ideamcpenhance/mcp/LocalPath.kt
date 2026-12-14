@@ -61,7 +61,7 @@ internal fun requireAbsoluteRemotePath(label: String, value: String) {
         throw DeploymentConfigException("$label 只能用 / 分隔（Windows 部署机写 /C:/app）：$value")
     }
     // 盘符根（`/C:/`、`/C:`）和 `/` 一样是根目录，不能作为部署目标。
-    if (path == "/" || Regex("^/?[A-Za-z]:/?$").matches(path) || path.split('/').contains("..")) {
+    if (path == "/" || WINDOWS_DRIVE_ROOT.matches(path) || path.split('/').contains("..")) {
         throw DeploymentConfigException("$label 不能是根目录，也不能包含 \"..\"：$value")
     }
 }
@@ -83,6 +83,34 @@ internal fun resolveLocalPath(basePath: String?, localPath: String): String {
 /** Windows 盘符（`C:` / `C:/...`）——三种平台里只有 Windows 认，但它一定不是项目内相对路径。 */
 private val WINDOWS_DRIVE = Regex("^[A-Za-z]:")
 
+/** `C:/...` 形式的 Windows 绝对路径（未补前导 `/`）。 */
+private val WINDOWS_ABSOLUTE_SLASH = Regex("^[A-Za-z]:/")
+private val WINDOWS_DRIVE_ROOT = Regex("^/?[A-Za-z]:/?$")
+private val WINDOWS_DRIVE_ROOT_SEGMENT = Regex("^/?[A-Za-z]:$")
+private val WINDOWS_DRIVE_SEGMENT = Regex("^[A-Za-z]:$")
+private val MULTI_SLASH = Regex("/{2,}")
+
+/** 远端路径归一：反斜杠转 `/`，Windows 盘符补前导 `/`。 */
+private fun normalizeRemoteValue(value: String): String {
+    val slash = value.trim().replace('\\', '/')
+    return when {
+        slash.isEmpty() -> ""
+        WINDOWS_ABSOLUTE_SLASH.containsMatchIn(slash) -> "/$slash"
+        else -> slash
+    }
+}
+
+/** `rootFolder` + mapping 的相对路径 → 远端绝对路径（报告与 Deployment 读取共用）。 */
+internal fun joinRemotePath(rootFolder: String, relative: String): String {
+    val root = normalizeRemoteValue(rootFolder).trimEnd('/')
+    val path = normalizeRemoteValue(relative)
+    return when {
+        path.isEmpty() || path == "/" -> root.ifEmpty { "/" }
+        root.isEmpty() || root == "/" -> path
+        else -> "$root/${path.trimStart('/')}"
+    }
+}
+
 /**
  * 远端路径归一化：去掉首尾空白、折叠重复的 `/`、去掉尾部 `/`（根 `/` 已在校验里拒绝）。
  *
@@ -93,14 +121,14 @@ internal fun normalizeRemotePath(value: String): String {
     if (trimmed.isEmpty()) return trimmed
     // UNC 原样返回，交给 requireAbsoluteRemotePath 拒绝。
     if (trimmed.startsWith("//")) return trimmed
-    val collapsed = Regex("/{2,}").replace(trimmed, "/")
+    val collapsed = MULTI_SLASH.replace(trimmed, "/")
     val absolute = collapsed.startsWith("/")
     // `.` 段等价于不存在：`/srv/./app` 与 `/srv/app` 必须被当成同一个目标。
     val parts = collapsed.split('/').filter { it.isNotEmpty() && it != "." }
     var normalized = (if (absolute) "/" else "") + parts.joinToString("/")
     if (normalized.isEmpty()) normalized = if (absolute) "/" else ""
     // 盘符根本身（`/C:`）补成 `/C:/`，交给 requireAbsoluteRemotePath 按根目录拒绝。
-    if (Regex("^/?[A-Za-z]:$").matches(normalized)) normalized = "/${normalized.trim('/')}/"
+    if (WINDOWS_DRIVE_ROOT_SEGMENT.matches(normalized)) normalized = "/${normalized.trim('/')}/"
     return normalized
 }
 

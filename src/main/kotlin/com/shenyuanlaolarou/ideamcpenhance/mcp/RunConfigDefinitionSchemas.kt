@@ -253,7 +253,3 @@ internal val inspectRunConfigurationDescriptor = McpToolDescriptor(
     ),
     annotations(readOnly = true, destructive = false, idempotent = true),
 )
-
-
-/** 定义态工具的公共片段。 */
-internal val DEFINITION_WARNINGS_SCHEMA: JsonObject = WARNINGS_SCHEMA

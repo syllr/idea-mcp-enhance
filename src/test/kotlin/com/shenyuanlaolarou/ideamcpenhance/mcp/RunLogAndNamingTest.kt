@@ -1,7 +1,6 @@
 package com.shenyuanlaolarou.ideamcpenhance.mcp
 
 import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -190,8 +189,7 @@ class RunLogAndNamingTest {
             name = "console-web",
             typeId = "ShConfigurationType",
             isTemplate = false,
-            uniqueId = "uid",
-            instances = listOf(instance(1, logFile = "/tmp/a.log")),
+                instances = listOf(instance(1, logFile = "/tmp/a.log")),
         )
         val json = RunningConfiguration(
             state = state,
@@ -213,8 +211,7 @@ class RunLogAndNamingTest {
                 name = "aidata@mbp",
                 typeId = "ShConfigurationType",
                 isTemplate = false,
-                uniqueId = "uid",
-                instances = listOf(instance(1, logFile = "/tmp/a.log")),
+                        instances = listOf(instance(1, logFile = "/tmp/a.log")),
             ),
             beforeRunTasks = listOf(
                 RunningBeforeLaunchStep(
@@ -241,8 +238,7 @@ class RunLogAndNamingTest {
                 name = "aidata@mbp",
                 typeId = "ShConfigurationType",
                 isTemplate = false,
-                uniqueId = "uid",
-                instances = listOf(instance(1)),
+                        instances = listOf(instance(1)),
             ),
             beforeRunTasks = listOf(
                 RunningBeforeLaunchStep(name = "aidata-build@mbp", enabled = true, lastRun = null),
@@ -263,8 +259,7 @@ class RunLogAndNamingTest {
                 name = "aidata-build@mbp",
                 typeId = "NodeJSConfigurationType",
                 isTemplate = false,
-                uniqueId = "uid",
-                instances = listOf(instance(1)),
+                        instances = listOf(instance(1)),
             ),
             beforeRunTasks = emptyList(),
             beforeLaunchOf = listOf("aidata@mbp"),
@@ -341,6 +336,7 @@ class RunLogAndNamingTest {
             ),
             json.keys,
         )
+        assertEquals(inspectRunConfigurationDescriptor.outputSchema!!.propertiesSchema.keys, json.keys)
         assertFalse("实例数就是数组长度，不该再给计数", json.containsKey("runningInstanceCount"))
         assertFalse(json.containsKey("historyCount"))
 

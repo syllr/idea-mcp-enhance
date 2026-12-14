@@ -1,17 +1,18 @@
 package com.shenyuanlaolarou.ideamcpenhance.mcp
 
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
 import com.intellij.util.messages.Topic
 import com.jetbrains.plugins.webDeployment.RemoteHostTask
-import com.jetbrains.plugins.webDeployment.TransferTask
-import com.jetbrains.plugins.webDeployment.config.Deployable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
 
 /** 传输方向。上传与下载分开计数：同一个 deployment 允许一上一读，但不允许两个上传。 */
 internal enum class TransferDirection(val id: String) {
@@ -55,6 +56,7 @@ internal class TransferSession(
     @Volatile var server: String? = null
     @Volatile var localPath: String? = null
     @Volatile var deployPath: String? = null
+    internal val completion = CompletableFuture<Unit>()
 
     val durationMs: Long? get() = finishedAt?.minus(startedAt)
 }
@@ -77,7 +79,7 @@ internal class TransferSession(
  */
 internal object DeploymentTransferTracker {
 
-    private val LOG = Logger.getInstance(DeploymentTransferTracker::class.java)
+    private val log = com.intellij.openapi.diagnostic.Logger.getInstance(DeploymentTransferTracker::class.java)
 
     /** 占位登记后多久还没认领到 IDE 任务，就认为触发没起来。 */
     private const val START_LATCH_MS = 2 * 60 * 1000L
@@ -92,21 +94,16 @@ internal object DeploymentTransferTracker {
     private val active = ConcurrentHashMap<String, TransferSession>()
     private val byId = ConcurrentHashMap<String, TransferSession>()
 
-    private var serverConfigField: java.lang.reflect.Field? = null
-    private var serverSideMethod: java.lang.reflect.Method? = null
-    private var totalProcessedField: java.lang.reflect.Field? = null
-    private var failedField: java.lang.reflect.Field? = null
-    private var finishedField: java.lang.reflect.Field? = null
+    private var reflection: TransferTaskReflection? = null
 
     /** 幂等；第一次调用时解析反射并订阅任务生命周期。 */
     fun ensureStarted() {
         if (!started.compareAndSet(false, true)) return
-        if (!resolveReflection()) {
-            LOG.warn("Deployment transfer tracking is disabled: webDeployment internals are not accessible.")
-            return
-        }
+        val resolved = TransferTaskReflection.resolve()
+        if (resolved == null) return
+        reflection = resolved
         if (!subscribeTaskLifecycle()) {
-            LOG.warn("Deployment transfer tracking is disabled: ProgressManagerListener is not accessible.")
+            log.warn("Deployment transfer tracking is disabled: ProgressManagerListener is not accessible.")
             return
         }
         available = true
@@ -160,28 +157,6 @@ internal object DeploymentTransferTracker {
         return true
     }
 
-    private fun resolveReflection(): Boolean = runCatching {
-        serverConfigField = RemoteHostTask::class.java
-            .getDeclaredField("myServerConfig")
-            .apply { isAccessible = true }
-        serverSideMethod = TransferTask::class.java
-            .getDeclaredMethod("isServerSideModification")
-            .apply { isAccessible = true }
-        totalProcessedField = TransferTask::class.java
-            .getDeclaredField("myTotalProcessed")
-            .apply { isAccessible = true }
-        failedField = TransferTask::class.java
-            .getDeclaredField("myFailed")
-            .apply { isAccessible = true }
-        finishedField = RemoteHostTask::class.java
-            .getDeclaredField("myFinished")
-            .apply { isAccessible = true }
-        true
-    }.getOrElse {
-        LOG.warn("Deployment transfer tracking is disabled: cannot resolve webDeployment fields.", it)
-        false
-    }
-
     /** 某个 deployment + 方向当前正在跑的传输；没有则 null。 */
     fun running(project: Project, deployment: String, direction: TransferDirection): TransferSession? {
         val session = active[key(project, deployment, direction)] ?: return null
@@ -229,9 +204,10 @@ internal object DeploymentTransferTracker {
     private fun refresh(session: TransferSession) {
         if (session.state != TransferState.RUNNING) return
         val task = session.task
-        if (task != null && readFinished(task)) {
-            session.files = readInt(task, totalProcessedField)
-            session.failed = readInt(task, failedField)
+        val handles = reflection
+        if (task != null && handles?.readFinished(task) == true) {
+            session.files = handles.readProcessed(task)
+            session.failed = handles.readFailed(task)
             finish(session, outcome(session, task))
             return
         }
@@ -253,10 +229,11 @@ internal object DeploymentTransferTracker {
         session.finishedAt = System.currentTimeMillis()
         active.remove(key(session.projectKey, session.deployment, session.direction), session)
         byId.remove(session.id, session)
+        session.completion.complete(Unit)
     }
 
     private fun onTaskStarting(task: Task, indicator: ProgressIndicator) {
-        val info = infoOf(task) ?: return
+        val info = reflection?.infoOf(task, ::projectKey) ?: return
         val hostTask = task as RemoteHostTask
         val key = key(info.projectKey, info.deployment, info.direction)
         val session = synchronized(active) {
@@ -285,11 +262,11 @@ internal object DeploymentTransferTracker {
                 external
             }
         }
-        if (session != null) LOG.info("Deployment transfer ${session.id} started: ${info.deployment} ${info.direction.id}")
+        if (session != null) log.info("Deployment transfer ${session.id} started: ${info.deployment} ${info.direction.id}")
     }
 
     private fun onTaskFinished(task: Task) {
-        val info = infoOf(task) ?: return
+        val info = reflection?.infoOf(task, ::projectKey) ?: return
         val key = key(info.projectKey, info.deployment, info.direction)
         val session = synchronized(active) {
             val current = active[key]
@@ -302,34 +279,15 @@ internal object DeploymentTransferTracker {
             }
         } ?: return
 
-        session.files = readInt(task, totalProcessedField)
-        session.failed = readInt(task, failedField)
+        session.files = reflection?.readProcessed(task)
+        session.failed = reflection?.readFailed(task)
         val state = outcome(session, task)
         finish(session, state)
-        LOG.info(
+        log.info(
             "Deployment transfer ${session.id} finished: ${info.deployment} ${info.direction.id} " +
                 "state=${state.id} files=${session.files} failed=${session.failed}",
         )
     }
-
-    private data class TaskInfo(
-        val projectKey: String,
-        val deployment: String,
-        val direction: TransferDirection,
-    )
-
-    private fun infoOf(task: Task): TaskInfo? = runCatching {
-        if (task !is RemoteHostTask) return null
-        val project = task.project ?: return null
-        val deployable = serverConfigField?.get(task) as? Deployable ?: return null
-        val deployment = deployable.name?.takeIf { it.isNotBlank() } ?: return null
-        val serverSide = serverSideMethod?.invoke(task) as? Boolean ?: return null
-        TaskInfo(
-            projectKey = projectKey(project),
-            deployment = deployment,
-            direction = if (serverSide) TransferDirection.UPLOAD else TransferDirection.DOWNLOAD,
-        )
-    }.getOrNull()
 
     private fun key(project: Project, deployment: String, direction: TransferDirection): String =
         key(projectKey(project), deployment, direction)
@@ -340,22 +298,19 @@ internal object DeploymentTransferTracker {
     private fun projectKey(project: Project): String = project.basePath ?: project.name
 
     /**
-     * `TransferTask.myTotalProcessed` / `myFailed` 是 `AtomicInteger`；字段名变了就返回 null，
-     * 只影响统计数字，不影响状态判断。
-     */
-    private fun readInt(task: Task, field: java.lang.reflect.Field?): Int? =
-        runCatching { (field?.get(task) as? AtomicInteger)?.get() }.getOrNull()
-
-    /** `RemoteHostTask.myFinished`：结束事件漏掉时的兜底判据。 */
-    private fun readFinished(task: RemoteHostTask): Boolean =
-        runCatching { finishedField?.get(task) as? Boolean ?: false }.getOrDefault(false)
-
-    /**
-     * 等某个 session 结束。同步语义：一直等到 IDE 任务结束（用户可在 File Transfer 面板取消）。
+     * 等某个 session 结束。正常路径由 [TransferSession.completion] 立即唤醒；
+     * 1s 超时只用于兜底刷新（任务结束事件漏掉时通过 `myFinished` 发现）。
      */
     suspend fun awaitCompletion(session: TransferSession) {
         while (session.state == TransferState.RUNNING) {
-            kotlinx.coroutines.delay(1_000L)
+            withTimeoutOrNull(1_000L) {
+                suspendCancellableCoroutine<Unit> { continuation ->
+                    if (!continuation.isActive) return@suspendCancellableCoroutine
+                    session.completion.whenComplete { _, _ ->
+                        if (continuation.isActive) continuation.resume(Unit)
+                    }
+                }
+            }
             refresh(session)
         }
     }
@@ -383,11 +338,11 @@ internal object DeploymentTransferTracker {
             if (!cancelled && indicator != null) {
                 indicator.cancel()
                 cancelled = true
-                LOG.info("Deployment transfer ${session.id} cancel requested: $deployment ${direction.id}")
+                log.info("Deployment transfer ${session.id} cancel requested: $deployment ${direction.id}")
             }
             refresh(session)
             if (session.state != TransferState.RUNNING) return session
-            kotlinx.coroutines.delay(delayMs)
+            delay(delayMs)
             delayMs = (delayMs * 2).coerceAtMost(2_000L)
         }
         refresh(session)

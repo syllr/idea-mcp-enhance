@@ -11,7 +11,7 @@ import java.time.Instant
  * 运行日志的**纯数据层**：文件名规则、键的算法、条目的 JSON 形状。
  *
  * 这里没有平台类型、没有 IO —— 键怎么算、文件名怎么拼、历史条目怎么排序，
- * 全部是可以逐字段断言的纯函数（见 `RunLogSchemaTest`）。
+ * 全部是可以逐字段断言的纯函数（见 `RunLogAndNamingTest`）。
  *
  * ## 为什么日志文件是"那次跑的记录本体"
  *
@@ -113,7 +113,7 @@ internal fun parseRunLogFileName(fileName: String): ParsedRunLogFileName? {
  * 一次历史运行。
  *
  * **没有实例 ID**：死掉的实例，`executionId` 指向一个 IDE 已经不再持有的东西，
- * agent 拿它既不能停也不能查日志（我们的 `stop` / `rerun` 都是按配置名来的）。
+ * agent 拿它既不能停也不能查日志（我们的 `stop_*` 都是按配置名来的）。
  * 所以身份就是 [logFile] —— 一次运行一个文件，天然唯一。
  *
  * @param endedAt 进程退出时刻；sidecar 缺失时为 null
@@ -158,7 +158,7 @@ private val LAST_RUN_NULL_KEYS = listOf(
 /**
  * 「最近一次运行」的 JSON：从没跑过时仍然给全 7 个键、值为 null。
  *
- * `list` / `rerun` / `deploy` / `inspect` 四个工具共用这一份形状，避免各自写一遍后悄悄漂移。
+ * `list_running_*` / `run_*` / `stop_*` / `inspect` 等工具共用这一份形状，避免各自写一遍后悄悄漂移。
  */
 internal fun runLogEntryJsonOrNull(run: RunLogEntry?): JsonObject =
     run?.toJson() ?: buildJsonObject {

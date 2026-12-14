@@ -1,26 +1,19 @@
 package com.shenyuanlaolarou.ideamcpenhance.mcp
 
 import com.intellij.mcpserver.McpToolCategory
-import com.intellij.mcpserver.McpToolDescriptor
 import com.intellij.mcpserver.McpToolSchema
 import io.modelcontextprotocol.kotlin.sdk.types.ToolAnnotations
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
 
 /**
- * 三个 MCP 工具的**描述符**（名字、说明、输入 JSON Schema、输出 JSON Schema、行为注解）。
+ * MCP 工具描述符的公共构件：分类、输入参数解析、JSON Schema 小工具、projectPath 描述。
  *
- * 全部集中在这里而不是散落在各个工具类里，原因是描述文案本身就是对外契约：
- * agent 靠它决定"该调哪个工具、参数怎么填"，也靠 `outputSchema` 校验返回结构。
- * 改文案 / 改结构 = 改契约，必须集中且可读。
- *
- * 与内置 MCP Server 的对齐是硬要求，因此这里有两处是**逐字照抄**官方约定的：
- * [PROJECT_PATH_DESCRIPTION] 与"根级 `type: object` + `required` 数组"的 schema 形状。
+ * 各工具的描述符放在对应的 `*Schemas.kt` 里；这里只保留跨工具共用的部分，避免两边各写一套后漂移。
+ * 与内置 MCP Server 的对齐是硬要求，因此 [PROJECT_PATH_DESCRIPTION] 是**逐字照抄**官方约定的。
  */
 
 /** 工具分组。`alwaysIncluded=false` 表示不勾选也会被用户主动选用，不会污染默认工具列表。 */
@@ -216,8 +209,8 @@ internal val LIST_INSTANCE_SCHEMA: JsonObject = buildJsonObject {
 /**
  * 「最近一次运行」的 schema。
  *
- * 四个工具共用：`list` / `rerun` / `deploy` 的 `beforeRunTasks[].lastRun`，以及 `inspect` 的
- * `beforeRunTasks[].lastRun`。七个键即使从没跑过也保留、值为 null。
+ * `list_running_*` / `run_*` / `inspect` 的 `beforeRunTasks[].lastRun` 共用。
+ * 七个键即使从没跑过也保留、值为 null。
  */
 internal val BEFORE_RUN_LAST_RUN_SCHEMA: JsonObject = buildJsonObject {
     put("type", JsonPrimitive("object"))
@@ -274,42 +267,14 @@ internal val BEFORE_RUN_STEP_SCHEMA: JsonObject = buildJsonObject {
     })
 }
 
-/** 列表工具用的配置级形状：名字、类型、活着的实例。 */
-internal val LIST_CONFIGURATION_SCHEMA: JsonObject = buildJsonObject {
-    put("type", JsonPrimitive("object"))
-    put("description", JsonPrimitive("One run configuration together with its live instances and its before-launch links."))
-    put("properties", properties(
-        "name" to property("string", "Run configuration name."),
-        "type" to property("string", "Run configuration type id, e.g. ShConfigurationType or MavenRunConfiguration."),
-        "instances" to arrayOf(LIST_INSTANCE_SCHEMA, "Live instances of this configuration."),
-        "beforeRunTasks" to arrayOf(
-            BEFORE_RUN_STEP_SCHEMA,
-            "Before-launch steps of this configuration; entry 0 runs first. Empty when it has none.",
-        ),
-        "beforeLaunchOf" to arrayOf(
-            property("string", "Name of a run configuration."),
-            "Configurations that launch this one as a before-launch step. Non-empty means this " +
-                "configuration is currently running **on behalf of** those; empty means it is a " +
-                "top-level run.",
-        ),
-    ))
-    put("required", buildJsonArray {
-        add(JsonPrimitive("name"))
-        add(JsonPrimitive("type"))
-        add(JsonPrimitive("instances"))
-        add(JsonPrimitive("beforeRunTasks"))
-        add(JsonPrimitive("beforeLaunchOf"))
-    })
-}
-
-/** rerun 状态流转的一个节点，对应 `RunTransitionStep.toJson()`。 */
+/** 启动状态流转的一个节点，对应 `RunTransitionStep.toJson()`。 */
 internal val RUN_TRANSITION_STEP_SCHEMA: JsonObject = buildJsonObject {
     put("type", JsonPrimitive("object"))
     put("description", JsonPrimitive("One observed step of the restart, in chronological order."))
     put("properties", properties(
-        "phase" to property("string", "STOPPED, STARTED, TRIGGERED, START_SUBMITTED or START_FAILED."),
+        "phase" to property("string", "STARTED, TRIGGERED, START_SUBMITTED or START_FAILED."),
         "detail" to property("string", "Human-readable detail for this step, e.g. instance count and exit codes."),
-        "elapsedMs" to property("integer", "Milliseconds from issuing the rerun request to reaching this step."),
+        "elapsedMs" to property("integer", "Milliseconds from issuing the start request to reaching this step."),
     ))
     put("required", buildJsonArray {
         add(JsonPrimitive("phase"))

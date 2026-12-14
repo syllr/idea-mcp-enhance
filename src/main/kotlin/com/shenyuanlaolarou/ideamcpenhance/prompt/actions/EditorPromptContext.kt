@@ -23,7 +23,7 @@ import java.awt.datatransfer.StringSelection
  * 格式化规则全部在 `com.shenyuanlaolarou.ideamcpenhance.prompt.format.PromptFormat` 里，那边是可单测的纯函数。
  */
 
-/** 写入系统剪贴板。两个 action 共用（不引入平台 `CopyPasteManager`，理由见 `DESIGN.md §2.2 决策 4`）。 */
+/** 写入系统剪贴板。两个 action 共用（不引入平台 `CopyPasteManager`，避免带富文本格式）。 */
 internal fun copyToClipboard(text: String) {
     Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
 }
@@ -73,7 +73,7 @@ internal fun hasDiagnostics(project: Project, document: Document): Boolean {
 /**
  * 采集当前文档的全部 ERROR / WARNING 诊断，按行号稳定排序。
  *
- * 关键实现约束（改这里之前先读 `DESIGN.md §3`）：
+ * 关键实现约束：
  *
  * 1. daemon（inspection / annotator）把高亮存在 **document 级**的 `DocumentMarkupModel` 里，而**不是**
  *    editor 自己的 markup model。平台自身（`HighlightInfoUpdaterImpl`）也读 document 级模型，这里保持一致。

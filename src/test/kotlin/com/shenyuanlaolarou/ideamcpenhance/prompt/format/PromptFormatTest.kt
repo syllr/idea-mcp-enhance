@@ -6,7 +6,7 @@ import org.junit.Test
 /**
  * prompt 输出格式契约测试。
  *
- * 这些用例是 `SPEC.md §1` / `§2` 的可执行版本：格式变了这里必须一起变，反之亦然。
+ * 这些用例是 prompt 输出格式契约的可执行版本：格式变了这里必须一起变，反之亦然。
  */
 class PromptFormatTest {
 

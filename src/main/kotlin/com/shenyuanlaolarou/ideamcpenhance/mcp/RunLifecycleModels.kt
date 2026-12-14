@@ -1,10 +1,8 @@
 package com.shenyuanlaolarou.ideamcpenhance.mcp
 
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -59,18 +57,10 @@ data class RunInstanceState(
     val stuckTerminating: Boolean get() = terminating && !running
 
     /**
-     * 是否落在"启动中 / 停止中"这类中间态。
-     *
-     * 这正是 IDE 的 **Rerun 按钮灰掉**的两种状态（见平台 `FakeRerunAction.isEnabled`：
-     * `ExecutionEnvironmentProxy.isStarting()` 与 `ProcessHandler.isProcessTerminating()`）。
-     */
-    val inTransientState: Boolean get() = terminating || (running && !startNotified)
-
-    /**
      * 三态。
      *
      * 列表工具用它替代 `running` / `terminating` / `startNotified` 三个布尔 ——
-     * 三个布尔要靠组合判断，一个字段一眼就能看出"现在能不能 rerun"。
+     * 三个布尔要靠组合判断，一个字段一眼就能看出实例当前状态。
      */
     val state: String
         get() = when {
@@ -83,14 +73,12 @@ data class RunInstanceState(
 /**
  * 一个 Run Configuration 及其当前所有运行实例。
  *
- * @param uniqueId 模板与实例的唯一标识，用于在名字重复时消歧
  * @param instances 该配置当前存在的所有 Run 内容（可能为空 = 没跑过或已停）
  */
 data class RunConfigurationState(
     val name: String,
     val typeId: String,
     val isTemplate: Boolean,
-    val uniqueId: String,
     val instances: List<RunInstanceState>,
 ) {
     /** 是否至少有一个活着的实例。 */
@@ -98,38 +86,7 @@ data class RunConfigurationState(
 
     /** 活着的实例个数。>1 就说明重复启动了（端口漂移的根因）。 */
     val runningInstanceCount: Int get() = instances.count { it.running }
-
-    /** 处于"启动中 / 停止中"中间态的第一个实例；没有就是 null。 */
-    val transientInstance: RunInstanceState? get() = instances.firstOrNull { it.inTransientState }
 }
-
-/**
- * rerun 的**前置拒绝原因**（`null` = 可以继续）。纯函数，便于单测。
- *
- * 两个来源：
- * - [transient]：快照里已经能看到的中间态实例（启动中 / 停止中）——与 GUI 判断 Rerun 按钮可用的那两种状态同源
- * - [hasPendingRunContent]：Run 内容已经创建、但进程还没挂上。**快照看不到它**
- *   （`toInstanceState` 对 `processHandler == null` 返回 null，那条会被整个丢掉），
- *   而"人手动按下 Run 之后的那一小段"恰好落在这一档上，所以必须单独判一次
- *
- * 注意：这里刻意**不**维护"本插件正在 rerun 哪个配置"的内存标志。理由见 `SPEC.md` 的可重入条款：
- * 那种标志只挡得住"我们自己并发调用"，挡不住用户去点 GUI，而且覆盖窗口只有几毫秒，
- * 为它引入一份需要小心释放的状态不划算。
- */
-internal fun rerunBlockedReason(
-    runConfig: String,
-    transient: RunInstanceState?,
-    hasPendingRunContent: Boolean,
-): String? = when {
-    transient != null -> "\"$runConfig\" is currently ${if (transient.terminating) "stopping" else "starting"}, " +
-        "and the IDE disables Rerun in that state. Retry once it settles."
-
-    hasPendingRunContent -> "\"$runConfig\" is currently starting (its process is not up yet), " +
-        "and the IDE disables Rerun in that state. Retry once it settles."
-
-    else -> null
-}
-
 
 /**
  * "平台正在等用户交互（模态对话框占着 EDT）"时的说明文案（纯函数，便于单测）。
@@ -150,36 +107,22 @@ internal fun userMustActReason(runConfig: String): String =
         "a request that was already queued may still be delivered late."
 
 /**
- * 停完旧实例之后**能不能把新进程启起来**（`null` = 可以）。
- *
- * 没停干净就坚决不启：那正是"同一配置留两个实例"的病根，也正是平台会弹出
- * "重启需要确认"模态框的条件（在 MCP 无头路径上没人点它 → 调用挂到传输层超时）。
- */
-internal fun startBlockedReason(runConfig: String, stillRunning: Int): String? =
-    if (stillRunning <= 0) {
-        null
-    } else {
-        "\"$runConfig\" still has $stillRunning instance(s) alive after the stop request, " +
-            "so no new process was started — that is exactly the state that would leave two instances " +
-            "of the same configuration running. Stop it first, or check what is holding it."
-    }
-
-/**
  * 只留活实例的投影。
  *
  * 给"只报现在什么在跑"的 `list_running_services` / `list_running_jobs` 用。切完之后返回里就不含任何"不在跑"的东西：
  * 已结束的 Run 内容（Run 工具窗口留下的标签页）不再出现，于是 `running` 恒为 true、`exitCode` 恒为 null，
  * 而 `runningInstanceCount` 也就等价于 `instances` 的长度。
  *
- * 与 `stop` / `rerun` 的区别是刻意的：那两个工具要报告"它实际动过哪些实例"，所以保留已结束的记录
+ * 与 `stop_*` 等动作工具的区别是刻意的：那些工具要报告"它实际动过哪些实例"，所以保留已结束的记录
  * （退出码正是"停干净了没有"的证据）；而 list 回答的是"现在什么在跑"。
  */
 fun RunConfigurationState.onlyRunningInstances(): RunConfigurationState =
     copy(instances = instances.filter { it.running })
 
 /** `stop_service` / `stop_job` 的结果。 */
-data class StopReport(
+internal data class StopReport(
     val runConfig: String,
+    val kind: RunTargetKind,
     /** 匹配到的实例总数（含已结束的残留标签页）。 */
     val matchedInstances: Int,
     /** 真正发起过停止请求的实例数。 */
@@ -192,73 +135,12 @@ data class StopReport(
     val warnings: List<String>,
 )
 
-/** `run_service` / `run_job` 的结果。 */
-data class RerunReport(
-    val runConfig: String,
-    /** 这次 rerun 走的是哪条路径，见 [RerunMode]。 */
-    val mode: RerunMode,
-    /** 重启前先停掉的实例数。 */
-    val stoppedInstances: Int,
-    /** 新进程起来**并且注册进 Run 内容列表之后**，仍在跑的实例数。 */
-    /**
-     * 新进程起来后仍在跑的实例数；`null` 表示**等窗口用完也没确认**，不是 0。
-     *
-     * 这里刻意不用 0：提交后立刻拍到的快照必然是 0，把它当结果回报会重演
-     * "`runningAfter` 恒为 0 却写着已启动"那个自相矛盾的老毛病。
-     */
-    val runningAfter: Int?,
-    val instances: List<RunInstanceState>,
-    val warnings: List<String>,
-    /**
-     * 启动请求是否已被平台接受（拿到了 Run 会话）。
-     *
-     * 与 [started] 正交：server 的正常返回是 `triggered = true, started = null` ——
-     * 事情发出去了，但成功没保证，要用 `list_running_services` / `list_running_jobs` 退避查询。
-     */
-    val triggered: Boolean = false,
-    /**
-     * 新进程是否真的起来了。
-     *
-     * - `true` / `false`：等到了结果（false 时看 [startFailure]，不要只看 [mode]）
-     * - `null`：**不知道** —— 要么只确认了触发（server），要么提交后平台没给回调。
-     *   与仓库约定一致："值为 null = 进程还没起来"
-     */
-    val started: Boolean? = false,
-    /** 启动失败的原因；成功时为 null。 */
-    val startFailure: String? = null,
-    /** 运行会话标识，字段语义与内置 `execute_run_configuration` 的 `sessionId` 一致。 */
-    val sessionId: String? = null,
-    /** 新进程输出的内联预览（最多 10000 字符，超出补 `<truncated>`），与官方 `output` 一致。 */
-    val output: String = "",
-    /** 完整日志文件路径，进程运行期间会持续增长，与官方 `fullOutputPath` 一致。 */
-    val fullOutputPath: String? = null,
-    /** 这次 rerun 的状态流转，见 [RunTransitionStep]。 */
-    val transition: List<RunTransitionStep> = emptyList(),
-    /** 这条配置被当作 job 还是 server 跑，见 [RunKind]。 */
-    val runKind: RunKind = RunKind.JOB,
-    /** job 语义下进程退出后的退出码；server 语义、或没等到退出时为 null。 */
-    val exitCode: Int? = null,
-    /** job 语义下进程是否真的退出了；server 语义时为 null。 */
-    val exited: Boolean? = null,
-    /**
-     * 这次启动是否产出了 Run 内容（Run 标签页 / ProcessHandler）。
-     *
-     * `false` = 部署型配置（docker-compose / dockerfile / docker-image）。平台接受请求后异步执行，
-     * 没有 Run 会话、没有进程、没有本地日志 —— 此时 [sessionId] / [fullOutputPath] / [exitCode]
-     * 都是 null，真实状态要去 IDE 的 Deploy 日志或 Docker 视图看。
-     */
-    val runContent: Boolean = true,
-    /** 这条配置挂的 Before launch 步骤，每条带最近一次运行；没有步骤时为空。 */
-    val beforeRunTasks: List<RunningBeforeLaunchStep> = emptyList(),
-)
-
 /**
- * rerun 过程中的一个状态节点。
+ * 一次启动过程中的状态节点。
  *
- * 单独给出来是因为"重启"是个多步过程（先停旧的、再起新的、新的到底起没起），
- * 只给一个最终结果，调用方无法判断卡在了哪一步、每步花了多久。
+ * 单独给出来是因为"启动"可能跨多个步骤，只给一个最终结果，调用方无法判断卡在了哪一步、每步花了多久。
  *
- * @param elapsedMs 从发出 rerun 请求到走到这个节点所经过的毫秒数
+ * @param elapsedMs 从发出启动请求到走到这个节点所经过的毫秒数
  */
 data class RunTransitionStep(
     val phase: TransitionPhase,
@@ -268,9 +150,6 @@ data class RunTransitionStep(
 
 /** 状态流转的节点类型。 */
 enum class TransitionPhase(val jsonValue: String) {
-    /** 旧实例已停（实例数、退出码写在 detail 里）。 */
-    STOPPED("STOPPED"),
-
     /** 新进程已创建并注册。 */
     STARTED("STARTED"),
 
@@ -293,24 +172,6 @@ enum class TransitionPhase(val jsonValue: String) {
 
     /** 启动请求发出但没起来（IDE 拒绝 / 超时）。 */
     START_FAILED("START_FAILED"),
-}
-
-/**
- * rerun 的实际路径。
- *
- * 三个取值对应 IDE 里 Rerun 按钮的三种可观察行为，agent 可以据此判断"这次到底是重启了还是新起了"。
- *
- * 注意这只是"**发起了什么**"，"**新进程到底起没起**"看 [RerunReport.started]。
- */
-enum class RerunMode(val jsonValue: String) {
-    /** 原本在跑 → 已停掉旧实例再启动，与界面 Rerun 一致。 */
-    RESTARTED("RESTARTED"),
-
-    /** 原本没在跑 → 直接启动。 */
-    STARTED("STARTED"),
-
-    /** 连启动都发不出去（构造不出 ExecutionEnvironment）→ 什么都没做。 */
-    NO_OP("NO_OP"),
 }
 
 /** 找不到配置时的结果。`available` 只给名字，方便 agent 自己纠正下一次调用。 */
@@ -360,23 +221,6 @@ internal fun RunInstanceState.toJson(): JsonObject = buildJsonObject {
     put("exitCode", exitCode)
 }
 
-internal fun List<RunInstanceState>.instancesToJson(): JsonArray = buildJsonArray {
-    forEach { add(it.toJson()) }
-}
-
-internal fun RunConfigurationState.toJson(): JsonObject = buildJsonObject {
-    put("name", name)
-    put("type", typeId)
-    put("isTemplate", isTemplate)
-    put("running", running)
-    put("runningInstanceCount", runningInstanceCount)
-    putJsonArray("instances") {
-        for (instance in instances) {
-            add(instance.toJson())
-        }
-    }
-}
-
 /**
  * 列表工具用的**精简**形状。
  *
@@ -390,7 +234,6 @@ internal fun RunConfigurationState.toJson(): JsonObject = buildJsonObject {
  * - `displayName` —— Run 标签页的 UI 文本，多实例会带后缀，不能当标识
  * - 各种**派生计数** —— 数组长度就是计数，不重复给
  */
-/** 列表工具的实例形状。 */
 internal fun RunInstanceState.toListJson(): JsonObject = buildJsonObject {
     put("executionId", executionId)
     put("state", state)
@@ -477,6 +320,7 @@ internal data class RunningConfiguration(
 
 internal fun StopReport.toJson(): JsonObject = buildJsonObject {
     put("runConfig", runConfig)
+    put("kind", kind.id)
     put("matchedInstances", matchedInstances)
     put("requestedStops", requestedStops)
     put("forcedKills", forcedKills)
@@ -500,43 +344,6 @@ internal fun RunTransitionStep.toJson(): JsonObject = buildJsonObject {
     put("elapsedMs", elapsedMs)
 }
 
-internal fun RerunReport.toJson(): JsonObject = buildJsonObject {
-    put("runConfig", runConfig)
-    put("mode", mode.jsonValue)
-    put("triggered", triggered)
-    put("started", started)
-    put("startFailure", startFailure)
-    put("stoppedInstances", stoppedInstances)
-    put("runningAfter", runningAfter)
-    put("sessionId", sessionId)
-    put("runKind", runKind.id)
-    put("runContent", runContent)
-    put("exited", exited)
-    put("exitCode", exitCode)
-    putJsonArray("beforeRunTasks") {
-        for (step in beforeRunTasks) {
-            add(step.toJson())
-        }
-    }
-    put("output", output)
-    put("fullOutputPath", fullOutputPath)
-    putJsonArray("transition") {
-        for (step in transition) {
-            add(step.toJson())
-        }
-    }
-    putJsonArray("instances") {
-        for (instance in instances) {
-            add(instance.toJson())
-        }
-    }
-    putJsonArray("warnings") {
-        for (warning in warnings) {
-            add(JsonPrimitive(warning))
-        }
-    }
-}
-
 internal fun UnknownConfigurationReport.toJson(): JsonObject = buildJsonObject {
     put("runConfig", requestedName)
     putJsonArray("availableNames") {
@@ -549,7 +356,7 @@ internal fun UnknownConfigurationReport.toJson(): JsonObject = buildJsonObject {
 /**
  * 通用退避序列：250ms、500ms，之后每次 1000ms。
  *
- * 用途是等进程退出 / 启动 / 配置注册这类轮询。固定 50ms 轮询在 300 秒窗口里会白跑几千次，
+ * 用途是等进程退出 / 启动这类轮询。固定 50ms 轮询在长等待窗口里会白跑几千次，
  * 退避既快过首轮也不浪费。
  */
 internal fun retryBackoffMs(attempt: Int): Long = when (attempt) {

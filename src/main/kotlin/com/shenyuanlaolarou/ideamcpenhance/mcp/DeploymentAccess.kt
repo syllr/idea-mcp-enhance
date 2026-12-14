@@ -64,6 +64,8 @@ internal fun syncDeployments(
     val unchanged = mutableListOf<String>()
     val handled = mutableSetOf<String>()
     var dirty = false
+    val pendingChanges = mutableListOf<PendingDeploymentChange>()
+    val pendingMutations = mutableListOf<() -> Unit>()
 
     for (request in requests) {
         requireRelativeLocalPath(request.name, request.localPath)
@@ -74,7 +76,7 @@ internal fun syncDeployments(
 
         // 历史迁移可能留下多条同名条目：先尽力清到只剩一条（平台没有按 id 删除的入口）。
         dedupeByName(manager, request.name)
-        var found = manager.flattenedServers.firstOrNull { it.getName() == request.name }
+        val found = manager.flattenedServers.firstOrNull { it.getName() == request.name }
         if (found != null && found.accessType != AccessType.SFTP) {
             throw DeploymentConfigException(
                 "deployment \"${request.name}\" 在 IDE 里不是 SFTP 类型，拒绝覆盖。",
@@ -94,19 +96,23 @@ internal fun syncDeployments(
                 setName(request.name)
             }
             manager.addServer(webServer)
-            applyDeployment(project, publish, webServer, request, deployPath)
+            prepareDeployment(project, publish, webServer, request, deployPath)?.let { pendingChanges += it }
             created += request.name
             dirty = true
         } else {
             // 同名但挂在另一台 server 上：hosts.json 为准，原地迁移。
             if (found.findSshConfig(project)?.name != serverName) {
-                found.fileTransferConfig.setSshConfig(sshConfig)
-                // setSshConfig 会把 name 重算成 `sftp://host:port`，必须在它之后写回用户给的名字。
-                found.setName(request.name)
+                val target = found
+                pendingMutations += {
+                    target.fileTransferConfig.setSshConfig(sshConfig)
+                    // setSshConfig 会把 name 重算成 `sftp://host:port`，必须在它之后写回用户给的名字。
+                    target.setName(request.name)
+                }
                 dirty = true
             }
-            val changed = applyDeployment(project, publish, found, request, deployPath)
-            if (changed) {
+            val change = prepareDeployment(project, publish, found, request, deployPath)
+            if (change != null) {
+                pendingChanges += change
                 updated += request.name
                 dirty = true
             } else {
@@ -116,9 +122,11 @@ internal fun syncDeployments(
         handled += request.name
     }
 
-    // 强制保存 project 组件：这一步才是 `webServers.xml` / `deployment.xml` 真正落盘的地方。
+    // 所有配置变更与保存一次性切到 EDT，避免每个 deployment 单独 invokeAndWait。
     if (dirty) {
         ApplicationManager.getApplication().invokeAndWait {
+            pendingMutations.forEach { it() }
+            pendingChanges.forEach { it.apply() }
             saveProjectSettings(project)
         }
     }
@@ -151,20 +159,36 @@ private fun dedupeByName(manager: GroupedServersConfigManager, name: String) {
     }
 }
 
+/** 一条待写入 IDE 的 deployment 变更；在 EDT 上统一 apply。 */
+private data class PendingDeploymentChange(
+    val server: WebServerConfig,
+    val publish: PublishConfig,
+    val rootChanged: Boolean,
+    val nextRoot: String,
+    val mapping: DeploymentPathMapping,
+    val excludes: List<ExcludedPath>,
+) {
+    fun apply() {
+        if (rootChanged) server.fileTransferConfig.setRootFolder(nextRoot)
+        publish.setPathMappings(server.id, listOf(mapping))
+        publish.setExcludedPaths(server.id, excludes)
+    }
+}
+
 /**
- * 写入一条 deployment 的 mapping 与 excluded paths。
+ * 计算一条 deployment 的 mapping 与 excluded paths 是否有变更。
  *
- * @return 是否真的改动了内容（用于区分 `updated` / `unchanged`）。
+ * @return 需要应用的变更；内容一致时返回 null（用于区分 `updated` / `unchanged`）。
  */
-private fun applyDeployment(
+private fun prepareDeployment(
     project: Project,
     publish: PublishConfig,
     server: WebServerConfig,
     request: DeploymentSyncRequest,
     deployPath: String,
-): Boolean {
+): PendingDeploymentChange? {
     // application-level 配置不归本项目文件管；只做内存更新，避免影响其它项目。
-    if (!server.isProjectLevel) return false
+    if (!server.isProjectLevel) return null
 
     val currentRoot = server.fileTransferConfig.rootFolder?.trim().orEmpty()
     val (nextRoot, relative) = resolveMapping(currentRoot, deployPath)
@@ -188,16 +212,16 @@ private fun applyDeployment(
         normalizeRemotePath(currentMappings.first().deployPath.orEmpty()) == normalizeRemotePath(mapping.deployPath.orEmpty())
     // exclude 语义是集合：顺序不同不算变更。
     val sameExcludes = currentExcludes.map { it.path.orEmpty() }.sorted() == excludes.map { it.path.orEmpty() }.sorted()
-    if (sameMapping && sameExcludes) return false
+    if (sameMapping && sameExcludes) return null
 
-    ApplicationManager.getApplication().invokeAndWait {
-        if (normalizeRemotePath(currentRoot) != normalizeRemotePath(nextRoot)) {
-            server.fileTransferConfig.setRootFolder(nextRoot)
-        }
-        publish.setPathMappings(server.id, listOf(mapping))
-        publish.setExcludedPaths(server.id, excludes)
-    }
-    return true
+    return PendingDeploymentChange(
+        server = server,
+        publish = publish,
+        rootChanged = normalizeRemotePath(currentRoot) != normalizeRemotePath(nextRoot),
+        nextRoot = nextRoot,
+        mapping = mapping,
+        excludes = excludes,
+    )
 }
 
 /**

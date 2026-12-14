@@ -75,21 +75,10 @@ private val RUN_TARGET_REPORT_SCHEMA = schema(
             "Handle of a run that outlived the first wait. Call the same tool again with this `runID` to keep waiting.",
         ),
         "waitedMs" to nullableProperty("integer", "How long this continuation call waited before returning."),
-        "output" to property(
-            "string",
-            "Inline preview of the captured output. For Docker deployments this is the deployment " +
-                "output tail, also on failure.",
-        ),
+        "output" to property("string", "Inline preview of the captured output."),
         "fullOutputPath" to nullableProperty("string", "Path of the captured log file."),
         "exitCode" to nullableProperty("integer", "Exit code for jobs; null while running."),
         "exited" to nullableProperty("boolean", "Whether the job exited within the wait window."),
-        "composeProject" to nullableProperty("string", "Compose project name reported by the IDE; null for non-docker configs."),
-        "source" to nullableProperty("string", "Docker source kind: `compose`, `dockerfile` or `image`."),
-        "services" to arrayOf(
-            property("string", "Compose service selected by the configuration."),
-            "Targeted compose services; empty means every service of the project.",
-        ),
-        "composeServices" to arrayOf(COMPOSE_SERVICE_SNAPSHOT_SCHEMA, "Compose service states right after the deployment."),
         "transition" to arrayOf(RUN_TRANSITION_STEP_SCHEMA, "Observed steps, in order."),
         "beforeRunTasks" to arrayOf(BEFORE_RUN_STEP_SCHEMA, "Before-launch steps, with their latest run."),
         "warnings" to WARNINGS_SCHEMA,
@@ -98,9 +87,22 @@ private val RUN_TARGET_REPORT_SCHEMA = schema(
         "runConfig",
         "kind",
         "result",
+        "stoppedInstances",
+        "runningAfter",
+        "instances",
         "triggered",
+        "started",
         "runContent",
+        "startFailure",
+        "sessionId",
+        "executionId",
+        "runID",
+        "waitedMs",
         "output",
+        "fullOutputPath",
+        "exitCode",
+        "exited",
+        "transition",
         "beforeRunTasks",
         "warnings",
     ),
@@ -154,6 +156,7 @@ private val STOP_REPORT_SCHEMA = schema(
         "requestedStops" to property("integer", "Instances a stop request was sent to."),
         "forcedKills" to property("integer", "Instances killed after the wait window."),
         "timedOut" to property("boolean", "True when instances were still running after the wait."),
+        "allTerminated" to property("boolean", "True when no matched instance is still running."),
         "instances" to arrayOf(RUN_INSTANCE_SCHEMA, "State of every matched instance after the stop."),
         "warnings" to WARNINGS_SCHEMA,
     ),
@@ -164,6 +167,7 @@ private val STOP_REPORT_SCHEMA = schema(
         "requestedStops",
         "forcedKills",
         "timedOut",
+        "allTerminated",
         "instances",
         "warnings",
     ),
@@ -213,9 +217,9 @@ private val LIST_DEFINITIONS_SCHEMA = schema(
     required = setOf("runConfigs"),
 )
 
-private val LIST_RUNNING_SCHEMA = schema(
+private fun listRunningSchema(key: String, description: String): com.intellij.mcpserver.McpToolSchema = schema(
     properties = properties(
-        "runConfigs" to arrayOf(
+        key to arrayOf(
             buildJsonObject {
                 put("type", kotlinx.serialization.json.JsonPrimitive("object"))
                 put("properties", properties(
@@ -238,10 +242,10 @@ private val LIST_RUNNING_SCHEMA = schema(
                     add(kotlinx.serialization.json.JsonPrimitive("beforeLaunchOf"))
                 })
             },
-            "Running configurations of this kind.",
+            description,
         ),
     ),
-    required = setOf("runConfigs"),
+    required = setOf(key),
 )
 
 private val LIST_DOCKER_SCHEMA = schema(
@@ -568,7 +572,7 @@ internal val listRunningServicesDescriptor = McpToolDescriptor(
     RUN_LIFECYCLE_CATEGORY,
     "com.shenyuanlaolarou.ideamcpenhance.mcp.list_running_services",
     schema(properties = properties("projectPath" to projectPathProperty())),
-    LIST_RUNNING_SCHEMA,
+    listRunningSchema("services", "Running service configurations."),
     annotations(readOnly = true, destructive = false, idempotent = true),
 )
 
@@ -582,7 +586,7 @@ internal val listRunningJobsDescriptor = McpToolDescriptor(
     RUN_LIFECYCLE_CATEGORY,
     "com.shenyuanlaolarou.ideamcpenhance.mcp.list_running_jobs",
     schema(properties = properties("projectPath" to projectPathProperty())),
-    LIST_RUNNING_SCHEMA,
+    listRunningSchema("jobs", "Running job configurations."),
     annotations(readOnly = true, destructive = false, idempotent = true),
 )
 

@@ -34,7 +34,7 @@ import java.util.UUID
  * `processStarting(...)` 在 offset 302，紧跟着 offset 309 就是 `processHandler.startNotify()` ——
  * 事件在进程吐第一个字**之前**发出，所以挂上 listener 不会漏首行。
  *
- * ## 覆盖不到的情况（见 `DESIGN.md` §7.5）
+ * ## 覆盖不到的情况
  *
  * - 终端形态的 Shell（`EXECUTE_IN_TERMINAL=true`）：平台直接 `return null`，没有 ProcessHandler
  * - before-launch 的 Make / Build 步骤：平台自己的 handler，不发 `ExecutionListener` 事件
@@ -47,7 +47,7 @@ internal data class RunLogStamp(
     val startedAtMillis: Long,
 )
 
-/** 戳挂在平台自己的对象上 —— 不建"executionId → 日志"的内存表（见 `DESIGN.md` §3.4 的同款理由）。 */
+/** 戳挂在平台自己的对象上（与配置名戳同思路），不建额外的"executionId → 日志"内存表。 */
 private val RUN_LOG_STAMP: Key<RunLogStamp> =
     Key.create("com.shenyuanlaolarou.ideamcpenhance.runLogStamp")
 
@@ -108,14 +108,13 @@ internal fun listRunLogs(project: Project, runConfig: String): List<RunLogEntry>
     val key = runLogKey(projectLogScope(project), runConfig)
     val directory = PathManager.getTempDir()
     val names = runCatching {
-        Files.list(directory).use { stream ->
-            stream.map { it.fileName.toString() }.toList()
+        Files.newDirectoryStream(directory, "$RUN_LOG_FILE_PREFIX${key}_*$RUN_LOG_FILE_SUFFIX").use { stream ->
+            stream.map { it.fileName.toString() }
         }
     }.getOrNull() ?: return emptyList()
 
     return names.mapNotNull { name ->
         val parsed = parseRunLogFileName(name) ?: return@mapNotNull null
-        if (parsed.key != key) return@mapNotNull null
         val sidecar = readSidecar(directory.resolve(runLogSidecarFileName(name)))
         RunLogEntry(
             startedAtMillis = parsed.startedAtMillis,
@@ -149,34 +148,6 @@ internal fun cleanupExpiredRunLogs() {
             }
         }
     }
-}
-
-/**
- * 改名时把历史日志的键跟着迁移。
- *
- * 日志文件名里的键来自配置名（见 [runLogKey]），改名之后旧键的文件就再也扫不到了 ——
- * 历史会"凭空消失"。所以改名工具 MUST 调这个，把旧键开头的文件整体改成新键。
- *
- * @return 迁移的文件数
- */
-internal fun renameRunLogs(project: Project, oldName: String, newName: String): Int {
-    val scope = projectLogScope(project)
-    val oldKey = runLogKey(scope, oldName)
-    val newKey = runLogKey(scope, newName)
-    if (oldKey == newKey) return 0
-    val directory = PathManager.getTempDir()
-    val oldPrefix = "$RUN_LOG_FILE_PREFIX${oldKey}_"
-    val names = runCatching {
-        Files.list(directory).use { stream -> stream.map { it.fileName.toString() }.toList() }
-    }.getOrNull() ?: return 0
-    var moved = 0
-    for (name in names) {
-        if (!name.startsWith(oldPrefix)) continue
-        if (!name.endsWith(RUN_LOG_FILE_SUFFIX) && !name.endsWith(RUN_LOG_SIDECAR_SUFFIX)) continue
-        val target = directory.resolve("$RUN_LOG_FILE_PREFIX${newKey}_" + name.removePrefix(oldPrefix))
-        if (runCatching { Files.move(directory.resolve(name), target) }.isSuccess) moved++
-    }
-    return moved
 }
 
 /** 项目在日志键里的作用域。用项目路径，区分不同项目里同名的配置。 */
@@ -223,6 +194,8 @@ private class RunLogWriter(
     private val lock = Any()
     private var writtenBytes = 0L
     private var truncated = false
+    private val pending = java.io.ByteArrayOutputStream()
+    private val pendingLimit = 8 * 1024
 
     override fun onTextAvailable(event: ProcessEvent, outputType: Key<*>) {
         val text = event.text ?: return
@@ -231,6 +204,7 @@ private class RunLogWriter(
     }
 
     override fun processTerminated(event: ProcessEvent) {
+        flushPending()
         val endedAt = System.currentTimeMillis()
         val exitCode = event.exitCode
         val pid = processPidOrNull(event.processHandler)
@@ -253,7 +227,7 @@ private class RunLogWriter(
         }
     }
 
-    /** 追加一段输出；超过上限就停写并记下"被截断"。 */
+    /** 追加一段输出；超过上限就停写并记下"被截断"。小块输出先在内存里合并再落盘。 */
     private fun append(payload: String) {
         synchronized(lock) {
             if (truncated) return
@@ -266,9 +240,21 @@ private class RunLogWriter(
             val slice = if (bytes.size <= remaining) bytes else bytes.copyOf(remaining.toInt())
             writtenBytes += slice.size
             if (slice.size < bytes.size) truncated = true
-            runCatching {
-                Files.write(logFile, slice, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
-            }
+            pending.write(slice)
+            if (pending.size() >= pendingLimit) flushLocked()
+        }
+    }
+
+    private fun flushPending() {
+        synchronized(lock) { flushLocked() }
+    }
+
+    private fun flushLocked() {
+        if (pending.size() == 0) return
+        val bytes = pending.toByteArray()
+        pending.reset()
+        runCatching {
+            Files.write(logFile, bytes, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
         }
     }
 }

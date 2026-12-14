@@ -5,14 +5,13 @@ import com.intellij.mcpserver.McpTool
 import com.intellij.mcpserver.McpToolCallResult
 import com.intellij.mcpserver.McpToolDescriptor
 import com.intellij.mcpserver.McpToolsProvider
-import com.intellij.openapi.project.Project
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 
 /**
  * 定义态工具：看 Run Configuration 的定义、命名解析、历史运行日志。
  *
- * 与运行态（`list` / `stop` / `rerun`）分开的理由：那一半回答"现在什么在跑"，
+ * 与运行态（`list_running_*` / `run_*` / `stop_*`）分开的理由：那一半回答"现在什么在跑"，
  * 这一半回答"这个配置是什么、上次为什么挂了"。工具分开，agent 少一次选择。
  *
  * 只读：配置的新建 / 修改 / 删除回到 IDE 界面做 —— 可重复的流程走 job skill，
@@ -49,7 +48,9 @@ private class InspectRunConfigurationTool : BaseRunTool() {
         val historyLimit = arguments.optionalInt("historyLimit", DEFAULT_HISTORY_LIMIT)
             .let { if (it <= 0) DEFAULT_HISTORY_LIMIT else it }
 
-        val definition = readRunConfigurationDefinition(project, settings)
+        // 一次读盘 + 解析，供 definition / declaredType / configurationXml 复用。
+        val element = readRunConfigurationElement(project, settings)
+        val definition = element?.let(::parseRunConfigurationDefinition)
         val storage = runConfigurationStorageOf(settings)
         val liveInstances = snapshotOf(project, settings).instances.filter { it.running }
         // 同一个 run 不能既算"活实例"又算"历史"：历史是"已经结束的那些"，
@@ -57,9 +58,13 @@ private class InspectRunConfigurationTool : BaseRunTool() {
         val liveLogs = liveInstances.mapNotNull { it.logFile }.toSet()
         // 插件没装时平台会把类型解析成 `Unknown`，但文件里的 `type` 属性还在 —— 那个才是这个配置
         // 真正声明的类型（别的机器上装了插件就能跑）。所以这里优先用文件里的值。
-        val declaredType = readRunConfigurationElement(project, settings)?.getAttributeValue("type")
+        val declaredType = element?.getAttributeValue("type")
         val typeKnown = settings.type.id != UNKNOWN_CONFIGURATION_TYPE_ID
-        val ownLogs = listRunLogs(project, settings.name)
+        val logCache = mutableMapOf<String, List<RunLogEntry>>()
+        fun logsOf(runConfig: String): List<RunLogEntry> =
+            logCache.getOrPut(runConfig) { listRunLogs(project, runConfig) }
+        val ownLogs = logsOf(settings.name)
+        val blockedReason = cannotRunReason(settings, null)
         val inspection = RunConfigurationInspection(
             runConfig = settings.name,
             typeId = if (typeKnown) settings.type.id else declaredType ?: settings.type.id,
@@ -69,17 +74,17 @@ private class InspectRunConfigurationTool : BaseRunTool() {
             storagePath = runConfigurationFileOf(project, settings)?.toString(),
             shared = settings.isShared,
             isTemplate = settings.isTemplate,
-            canRun = cannotRunReason(settings, null) == null,
-            canRunBlockedReason = cannotRunReason(settings, null),
+            canRun = blockedReason == null,
+            canRunBlockedReason = blockedReason,
             naming = parseRunConfigurationName(settings.name),
             attributes = definition?.attributes.orEmpty(),
             options = definition?.options.orEmpty(),
             envs = definition?.envs.orEmpty(),
             beforeRunTasks = beforeRunTasksWithHistory(
-                project = project,
                 steps = definition?.beforeRunTasks.orEmpty(),
+                logsOf = ::logsOf,
             ),
-            configurationXml = readRunConfigurationElement(project, settings)?.let(::writeConfigurationXml),
+            configurationXml = element?.let(::writeConfigurationXml),
             instances = liveInstances,
             history = ownLogs
                 .filterNot { it.logFile in liveLogs }
@@ -101,14 +106,14 @@ private class InspectRunConfigurationTool : BaseRunTool() {
      * 读的人自己就能分辨。
      */
     private fun beforeRunTasksWithHistory(
-        project: Project,
         steps: List<RunBeforeLaunchStep>,
+        logsOf: (String) -> List<RunLogEntry>,
     ): List<RunBeforeLaunchTask> = steps.map { step ->
         val name = step.runConfig
         val runs = if (name.isNullOrBlank()) {
             emptyList()
         } else {
-            listRunLogs(project, name).take(BEFORE_RUN_TASK_HISTORY_LIMIT)
+            logsOf(name).take(BEFORE_RUN_TASK_HISTORY_LIMIT)
         }
         RunBeforeLaunchTask(step = step, recentRuns = runs)
     }
@@ -138,7 +143,7 @@ private class InspectRunConfigurationTool : BaseRunTool() {
             )
         }
         if (settings.isTemplate) {
-            add("This is a run configuration template, not a configuration: it cannot be run, changed or deleted.")
+            add("This is a run configuration template, not a configuration: it cannot be run or changed.")
         }
     }
 

@@ -1,7 +1,6 @@
 package com.shenyuanlaolarou.ideamcpenhance.mcp
 
-import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.progress.EmptyProgressIndicator
 import com.intellij.openapi.project.Project
 import com.intellij.ssh.ForceDisconnectListener
@@ -17,7 +16,8 @@ import com.jetbrains.plugins.webDeployment.actions.UploadFilesAction
 import com.jetbrains.plugins.webDeployment.config.Deployable
 import com.jetbrains.plugins.webDeployment.config.GroupedServersConfigManager
 import com.jetbrains.plugins.webDeployment.config.PublishConfig
-import com.jetbrains.plugins.webDeployment.config.WebServerConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.apache.commons.vfs2.FileObject
 import org.apache.commons.vfs2.FileType
 import java.io.File
@@ -31,11 +31,13 @@ import java.io.File
  *   自己的 `Excluded Paths` 过滤、自己的 SSH 连接；
  * - 传输是后台任务（`ProgressManager.run`），IDE 的 **File Transfer 工具窗口**会显示
  *   进度、文件数和结果 —— 用户看到的就是 IDE 原生的同步面板；
- * - 所以我们只负责「触发」，立即返回，不等它跑完。
+ * - 所以我们只负责「触发」并同步等待 IDE 任务结束，再回报最终状态。
  *
  * 两个入口的可见性不一样：`DownloadAction.download` 是 public static；
  * `UploadFilesAction.execute` 是 protected，需要一个小包装类把它暴露出来。
  */
+private val WINDOWS_DRIVE_SEGMENT = Regex("^[A-Za-z]:$")
+
 internal object DeploymentTransfer {
 
     /**
@@ -127,22 +129,14 @@ internal object DeploymentTransfer {
      */
     private const val TRANSFER_CANCEL_MS = 60_000L
 
-    private fun trigger(project: Project, deployment: String, upload: Boolean): TransferReport {
+    private suspend fun trigger(project: Project, deployment: String, upload: Boolean): TransferReport {
         // 配置读取必须在 EDT 上（UploadFilesAction 会 saveDocumentsSilently / 读项目模型）；
         // 但远端目录检查是网络 I/O，绝不能占 EDT —— 之前它把界面卡住几十秒。
-        var prepared: PreparedTransfer? = null
-        ApplicationManager.getApplication().invokeAndWait({
-            prepared = prepareTransfer(project, deployment)
-        }, ModalityState.any())
-        val plan = prepared ?: throw IllegalStateException("transfer preparation produced no plan")
+        val plan = withContext(Dispatchers.EDT) { prepareTransfer(project, deployment) }
 
         ensureRemoteTarget(project, plan.deployable, plan.deployPath, upload)
 
-        var report: TransferReport? = null
-        ApplicationManager.getApplication().invokeAndWait({
-            report = executeTransfer(plan, upload)
-        }, ModalityState.any())
-        return report ?: throw IllegalStateException("transfer trigger produced no report")
+        return withContext(Dispatchers.EDT) { executeTransfer(plan, upload) }
     }
 
     private class PreparedTransfer(
@@ -189,10 +183,10 @@ internal object DeploymentTransfer {
             publish = publish,
             deployable = deployable,
             virtualFile = virtualFile,
-            deployPath = normalizeRemotePath(joinRemote(rootFolder, mapping.deployPath.orEmpty())),
+            deployPath = normalizeRemotePath(joinRemotePath(rootFolder, mapping.deployPath.orEmpty())),
             serverName = server.findSshConfig(project)?.name.orEmpty(),
             localPath = mapping.localPath.orEmpty(),
-            reportDeployPath = joinRemote(rootFolder, mapping.deployPath.orEmpty()),
+            reportDeployPath = joinRemotePath(rootFolder, mapping.deployPath.orEmpty()),
         )
     }
 
@@ -282,7 +276,7 @@ internal object DeploymentTransfer {
             val segments = extra.split('/').filter { it.isNotEmpty() }
             // vfs2 在 Windows 上会把 root 解析成 `/`，于是这里会试图创建盘符 `C:` 并失败。
             // 盘符不是可创建的目录段：跳过创建，目标已存在时上传照常进行；不存在由 IDE 报错。
-            if (segments.firstOrNull()?.matches(Regex("^[A-Za-z]:$")) == true) return
+            if (segments.firstOrNull()?.matches(WINDOWS_DRIVE_SEGMENT) == true) return
             var current = root
             for (segment in segments) {
                 current = current.resolveFile(segment)
@@ -315,16 +309,6 @@ internal object DeploymentTransfer {
         }
     }
 
-    /** `rootFolder` + mapping 的相对路径 → 远端绝对路径（报告里给完整目标，别只给 rootFolder）。 */
-    private fun joinRemote(rootFolder: String, relative: String): String {
-        val root = rootFolder.trim().replace('\\', '/').trimEnd('/')
-        val path = relative.trim().replace('\\', '/')
-        return when {
-            path.isEmpty() || path == "/" -> root.ifEmpty { "/" }
-            root.isEmpty() || root == "/" -> path
-            else -> "$root/${path.trimStart('/')}"
-        }
-    }
 }
 
 /**

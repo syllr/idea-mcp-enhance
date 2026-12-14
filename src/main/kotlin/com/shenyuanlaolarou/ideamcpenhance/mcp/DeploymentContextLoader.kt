@@ -123,27 +123,6 @@ internal object DeploymentContextLoader {
 
     private val WINDOWS_ABSOLUTE = Regex("^[A-Za-z]:/")
 
-    /** 远端路径归一：反斜杠转 `/`，Windows 盘符补前导 `/`。 */
-    private fun normalizeRemote(value: String): String {
-        val slash = value.trim().replace('\\', '/')
-        return when {
-            slash.isEmpty() -> ""
-            WINDOWS_ABSOLUTE.containsMatchIn(slash) -> "/$slash"
-            else -> slash
-        }
-    }
-
-    /** `rootFolder` + mapping 的相对路径 → 远端绝对路径。 */
-    private fun joinRemotePath(rootFolder: String, relative: String): String {
-        val root = normalizeRemote(rootFolder).trimEnd('/')
-        val path = normalizeRemote(relative)
-        return when {
-            path.isEmpty() || path == "/" -> root.ifEmpty { "/" }
-            root.isEmpty() || root == "/" -> path
-            else -> "$root/${path.trimStart('/')}"
-        }
-    }
-
     /**
      * 绝对本地路径 → 相对项目根。
      *
