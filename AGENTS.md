@@ -19,7 +19,7 @@ prompt 那一半不联网、不起进程、不读配置文件；MCP 那一半只
 - 目标平台 **2026.3**（build 263.7307.200）：`pluginSinceBuild=263`、`pluginUntilBuild=263.*`。
   内置 MCP Server 的 `McpToolDescriptor` / `McpToolCategory` 构造器在 263 加了字段，与 262 二进制不兼容，
   所以这一版只支持 2026.3
-- **当前 0.1.23 面向 2026.3**（0.1.9 是 2026.2 的旧版本，已不再更新）。
+- **当前 0.1.24 面向 2026.3**（0.1.9 是 2026.2 的旧版本，已不再更新）。
   发布前必须在 `CHANGELOG.md` 与 `CHANGELOG.en.md` 各补一段当前版本；缺英文段会让构建失败
 - **IDEA Community 在 2026.2 已停发**（`ideaIC:2026.2.3` 不存在），只能用 `intellijIdea(...)` 拉 Ultimate
 - 运行时依赖：**无第三方库** —— 只用 IntelliJ Platform API + 内置 `com.intellij.mcpServer` + 平台自带的
