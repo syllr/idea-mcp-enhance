@@ -15,6 +15,15 @@
 
 ## [Unreleased]
 
+## [0.1.24] - 2026-12-15
+
+### Changed
+
+- **Wait window 60s → 300s**: a single `run_job` / `run_docker` call (first call and continuation)
+  now waits at most 300s. The window wakes early, so short tasks return just as fast; a larger window
+  only means fewer calls while something is genuinely still running. 300s calls are verified to work
+  over the SSE stream, and `opencode-idea`'s hard cap is 600s, leaving a 2x margin.
+
 ## [0.1.23] - 2026-12-14
 
 ### Removed

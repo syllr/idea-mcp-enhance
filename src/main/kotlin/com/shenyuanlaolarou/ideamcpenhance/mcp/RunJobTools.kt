@@ -142,7 +142,7 @@ internal class RunJobTool : BaseRunTool() {
     }
 
     /**
-     * 续查一个还在跑的 job。等待是**服务端**的事：等一个 60s 窗口，进程一退出就立刻返回。
+     * 续查一个还在跑的 job。等待是**服务端**的事：等一个 300s 窗口，进程一退出就立刻返回。
      * 模型只需要拿到 runID 后马上再调一次，不要自己 sleep。
      */
     private suspend fun continueJob(

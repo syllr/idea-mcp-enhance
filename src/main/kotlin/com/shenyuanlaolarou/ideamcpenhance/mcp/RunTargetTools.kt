@@ -49,7 +49,7 @@ internal suspend fun startTarget(
     project: Project,
     settings: RunnerAndConfigurationSettings,
     kind: RunTargetKind,
-    /** job 语义下等退出的预算；`run_job` 用第一段 60s 窗口。 */
+    /** job 语义下等退出的预算；`run_job` 用第一段 300s 窗口。 */
     jobWaitMs: Long = defaultWaitTimeoutMs().toLong(),
 ): RunTargetReport {
     val transition = mutableListOf<RunTransitionStep>()

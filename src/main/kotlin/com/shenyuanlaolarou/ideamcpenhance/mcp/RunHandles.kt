@@ -17,10 +17,11 @@ import java.util.UUID
 /**
  * 一次工具调用的等待窗口。首次调用和续查用同一个值。
  *
- * 60s 是纯手感数字：客户端挂了 SSE 流时实测 300 秒的调用都能正常返回
- * （见 AGENTS.md），所以真正的约束是「IDE 卡死时多久才发现」，不是 60s 本身。
+ * 300s 贴着上限取：客户端挂了 SSE 流时实测 300 秒的调用都能正常返回（见 AGENTS.md），
+ * 而 `opencode-idea` 给单次 IDE 工具调用挂的硬上限是 600s，正好留出一倍余量。
+ * 窗口是早醒的，拉大只影响「真的还在跑」那几轮，短任务不会变慢。
  */
-internal const val RUN_WAIT_MS = 60_000L
+internal const val RUN_WAIT_MS = 300_000L
 
 /** 已结束的 run 保留多久：够一次迟到的续查取结果，又不至于无限堆积。 */
 internal const val RUN_KEEP_MS = 5 * 60 * 1000L

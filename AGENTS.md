@@ -310,8 +310,8 @@ unzip -l build/distributions/idea-mcp-enhance-*.zip
 - **`run_service` 的"结果未知"**：`started` / `runningAfter` 为 `null`（不知道）—— 别把 `null` 和 `false` 混起来。
   service 的**正常**返回就是 `triggered = true` + `started = null`，这不是异常。已在跑时返回 `ALREADY_RUNNING`，
   `triggered = false`、`started = null`，**什么都不启动**
-- **`run_job` / `run_docker` 没在 60s 内结束时返回 `RUNNING` / `DEPLOYING` + `runID`** —— 这是正常结果，
-  调用方立刻带同一个 `runID` 再调；每次调用都等一个 60s 窗口，进程一结束就早醒返回，续查**不做阶梯退避**
+- **`run_job` / `run_docker` 没在 300s 内结束时返回 `RUNNING` / `DEPLOYING` + `runID`** —— 这是正常结果，
+  调用方立刻带同一个 `runID` 再调；每次调用都等一个 300s 窗口，进程一结束就早醒返回，续查**不做阶梯退避**
 - **`stop` 必须处理「启动在飞」**（异步提交后进程可能还没挂上）—— 报「没在跑」是假话；有界等 2s，等不到如实说明
 - **Marketplace 新插件 id 的首个版本必须网页手动上传**，之后 `publishPlugin` 才能推新版本
 - **`webDeployment` 是产品内部实现，不是平台 API**（只在 Ultimate 有）⇒ 引用它的类只能在确认插件存在后才加载（链式 optional 依赖把守）
